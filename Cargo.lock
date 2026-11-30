@@ -70,6 +70,7 @@ name = "android-bridge"
 version = "0.0.1"
 dependencies = [
  "jni 0.21.1",
+ "tokio",
  "trinix-core",
  "trinix-security",
 ]

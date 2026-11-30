@@ -14,6 +14,8 @@ use std::{
     },
 };
 static CLIENTS: OnceLock<Mutex<HashMap<i64, Client>>> = OnceLock::new();
+static DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
+static PAIR: OnceLock<Mutex<Option<crate::devices::PairClient>>> = OnceLock::new();
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 fn clients() -> &'static Mutex<HashMap<i64, Client>> {
     CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -30,7 +32,8 @@ pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_connect(
         if clients.len() >= 4 {
             return Err("Too many active connections".into());
         }
-        let client = Client::connect(&address).map_err(|e| e.to_string())?;
+        let client = Client::connect_in(&address, DIRECTORY.get().map(|p| p.as_path()))
+            .map_err(|e| e.to_string())?;
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         if id <= 0 {
             return Err("Connection handles exhausted".into());
@@ -412,4 +415,194 @@ pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_releaseInput(
     id: jlong,
 ) -> jboolean {
     dispatch_input(&mut env, id, trinix_core::InputEvent::ReleaseAll)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_configure(
+    mut env: JNIEnv,
+    _: JClass,
+    path: JString,
+) {
+    let result = (|| -> Result<(), String> {
+        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
+        let path = std::path::PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("Invalid credential directory".into());
+        }
+        if DIRECTORY.get().is_none() {
+            let _ = DIRECTORY.set(path);
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", e);
+    }
+}
+fn native_string(env: &mut JNIEnv, result: Result<String, String>) -> jstring {
+    match result {
+        Ok(value) => env
+            .new_string(value)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(e) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", e);
+            std::ptr::null_mut()
+        }
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_savedEndpoint(
+    mut env: JNIEnv,
+    _: JClass,
+    id: JString,
+    route: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let id: String = env.get_string(&id).map_err(|e| e.to_string())?.into();
+        let route: String = env.get_string(&route).map_err(|e| e.to_string())?.into();
+        let directory = DIRECTORY.get().ok_or("Device storage unavailable")?;
+        let store =
+            trinix_security::store::DeviceStore::open(directory).map_err(|e| e.to_string())?;
+        Ok(
+            if store
+                .peers()
+                .iter()
+                .any(|p| trinix_security::store::short_id(&p.fingerprint) == id)
+            {
+                format!("paired://{id}@{route}")
+            } else {
+                String::new()
+            },
+        )
+    })();
+    native_string(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_beginPair(
+    mut env: JNIEnv,
+    _: JClass,
+    value: JString,
+) {
+    let result = (|| -> Result<(), String> {
+        let value: String = env.get_string(&value).map_err(|e| e.to_string())?.into();
+        let directory = DIRECTORY.get().ok_or("Device storage unavailable")?.clone();
+        let mut pair = PAIR
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pair.take();
+        *pair =
+            Some(crate::devices::PairClient::start(value, directory).map_err(|e| e.to_string())?);
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", e);
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_pairStatus(
+    mut env: JNIEnv,
+    _: JClass,
+) -> jstring {
+    let value = PAIR
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|p| p.prompt.status())
+        .unwrap_or_default();
+    native_string(&mut env, Ok(value))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_decidePair(
+    _env: JNIEnv,
+    _: JClass,
+    yes: jboolean,
+) {
+    if let Some(p) = PAIR
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        p.prompt.decide(yes != 0);
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_cancelPair(_env: JNIEnv, _: JClass) {
+    PAIR.get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_enableHostDevices(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    name: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let name: String = env.get_string(&name).map_err(|e| e.to_string())?.into();
+        let directory = DIRECTORY.get().ok_or("Device storage unavailable")?.clone();
+        hosts()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&id)
+            .ok_or("Sharing stopped")?
+            .enable_devices(directory, &name)
+            .map_err(|e| e.to_string())
+    })();
+    native_string(&mut env, result)
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_hostPairStatus(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+) -> jstring {
+    let value = hosts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .map(|h| h.pair_status())
+        .unwrap_or_default();
+    native_string(&mut env, Ok(value))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_decideHostPair(
+    _env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    yes: jboolean,
+) {
+    if let Some(h) = hosts().lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+        h.pair_decide(yes != 0);
+    }
+}
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_renewHostPair(
+    _env: JNIEnv,
+    _: JClass,
+    id: jlong,
+) {
+    if let Some(h) = hosts().lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+        h.pair_renew();
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_mightymonitor_app_NativeBridge_deviceId(
+    mut env: JNIEnv,
+    _: JClass,
+) -> jstring {
+    let result = DIRECTORY
+        .get()
+        .ok_or_else(|| "Device storage unavailable".to_string())
+        .and_then(|directory| {
+            trinix_security::pairing::DeviceIdentity::open(directory)
+                .map(|identity| identity.id())
+                .map_err(|e| e.to_string())
+        });
+    native_string(&mut env, result)
 }

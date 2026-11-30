@@ -14,6 +14,7 @@ default = []
 jni = ["dep:jni"]
 
 [dependencies]
-trinix-security = { path = "../security" }
+trinix-security = { path = "../security", features = ["async"] }
+tokio = { workspace = true }
 trinix-core = { path = "../core" }
 jni = { version = "=0.21.1", optional = true, default-features = false }

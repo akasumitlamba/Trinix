@@ -119,6 +119,36 @@ pub struct SecureChannel {
     connection: Connection,
 }
 impl SecureChannel {
+    /// Move an authenticated async client into the bounded Android worker.
+    #[cfg(feature = "async")]
+    pub fn from_paired_client(
+        tls: tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+        cancelled: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let (stream, connection) = tls.into_inner();
+        let stream = stream.into_std()?;
+        stream.set_nonblocking(false)?;
+        let mut socket = DeadlineSocket::new(stream, cancelled)?;
+        socket.established();
+        Ok(Self {
+            connection: Connection::Client(Box::new(StreamOwned::new(connection, socket))),
+        })
+    }
+    /// Move an authenticated async server into the bounded Android worker.
+    #[cfg(feature = "async")]
+    pub fn from_paired_server(
+        tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+        cancelled: Arc<AtomicBool>,
+    ) -> io::Result<Self> {
+        let (stream, connection) = tls.into_inner();
+        let stream = stream.into_std()?;
+        stream.set_nonblocking(false)?;
+        let mut socket = DeadlineSocket::new(stream, cancelled)?;
+        socket.established();
+        Ok(Self {
+            connection: Connection::Server(Box::new(StreamOwned::new(connection, socket))),
+        })
+    }
     fn socket(&mut self) -> &mut DeadlineSocket {
         match &mut self.connection {
             Connection::Client(s) => &mut s.sock,

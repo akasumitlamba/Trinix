@@ -36,6 +36,8 @@ pub struct ScreenHost {
     worker: Option<JoinHandle<()>>,
     address: SocketAddr,
     identity: Arc<ShareIdentity>,
+    devices: Option<crate::devices::DeviceServer>,
+    dimensions: (u32, u32, u32),
 }
 impl ScreenHost {
     pub fn start(address: &str, width: u32, height: u32, fps: u32) -> io::Result<Self> {
@@ -79,6 +81,9 @@ impl ScreenHost {
                 while !state.stopped.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            if state.connected.swap(true, Ordering::AcqRel) {
+                                continue;
+                            }
                             state
                                 .queue
                                 .lock()
@@ -120,7 +125,56 @@ impl ScreenHost {
             worker: Some(worker),
             address,
             identity,
+            devices: None,
+            dimensions: (width, height, fps),
         })
+    }
+    pub fn enable_devices(
+        &mut self,
+        directory: std::path::PathBuf,
+        name: &str,
+    ) -> io::Result<String> {
+        let state = self.shared.clone();
+        let (width, height, fps) = self.dimensions;
+        let devices = crate::devices::DeviceServer::start(directory, name, move |tls| {
+            // Private links and paired routes share the same single viewer slot.
+            if state.connected.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            state
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            state.need_keyframe.store(true, Ordering::Relaxed);
+            let _ = serve(&state, Connection::Secure(tls), 1, width, height, fps);
+            state.connected.store(false, Ordering::Release);
+            release_input(&state);
+        })?;
+        let info = format!(
+            "{}\n{}\n{}",
+            devices.id,
+            devices.name,
+            devices.address.port()
+        );
+        self.devices = Some(devices);
+        Ok(info)
+    }
+    pub fn pair_status(&self) -> String {
+        self.devices
+            .as_ref()
+            .map(|d| d.prompt.status())
+            .unwrap_or_default()
+    }
+    pub fn pair_decide(&self, yes: bool) {
+        if let Some(d) = &self.devices {
+            d.prompt.decide(yes);
+        }
+    }
+    pub fn pair_renew(&self) {
+        if let Some(d) = &self.devices {
+            d.renew();
+        }
     }
     pub fn invitation(&self, address: SocketAddr) -> io::Result<Invitation> {
         self.identity.invitation(address)
@@ -440,6 +494,112 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("Secure Android client never received video");
+    }
+    struct Directory(std::path::PathBuf);
+    impl Directory {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "trinix-android-{label}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            Self(path)
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn wait(mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(Instant::now() < deadline, "pairing timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn nearby_pairing_requires_both_decisions_then_saved_route_delivers_video() {
+        let hd = Directory::new("host");
+        let vd = Directory::new("viewer");
+        let mut host = ScreenHost::start("127.0.0.1:0", 640, 480, 30).unwrap();
+        host.enable_devices(hd.0.clone(), "Phone").unwrap();
+        let port = host.devices.as_ref().unwrap().address.port();
+        let pair =
+            crate::devices::PairClient::start(format!("127.0.0.1:{port}"), vd.0.clone()).unwrap();
+        wait(|| {
+            pair.prompt.status().starts_with("CODE ") && host.pair_status().starts_with("CODE ")
+        });
+        assert_eq!(pair.prompt.status(), host.pair_status());
+        assert!(trinix_security::store::DeviceStore::open(&hd.0)
+            .unwrap()
+            .list()
+            .is_empty());
+        pair.prompt.decide(true);
+        thread::sleep(Duration::from_millis(50));
+        assert!(!pair.prompt.status().starts_with("DONE "));
+        host.pair_decide(true);
+        wait(|| pair.prompt.status().starts_with("DONE "));
+        let endpoint = pair.prompt.status()[5..].to_string();
+        drop(pair);
+        assert_eq!(
+            trinix_security::store::DeviceStore::open(&hd.0)
+                .unwrap()
+                .list()
+                .len(),
+            1
+        );
+        let client = crate::Client::connect_in(&endpoint, Some(&vd.0)).unwrap();
+        let mut configured = false;
+        wait(|| {
+            host.publish(vec![0, 0, 0, 1, 0x65], 42, true);
+            if let Some(event) = client.poll() {
+                assert_ne!(event[0], 5, "saved route authentication failed");
+                if event[0] == 2 {
+                    configured = true;
+                }
+                if event[0] == 3 {
+                    assert!(configured);
+                    return true;
+                }
+            }
+            false
+        });
+        drop(client);
+        drop(host);
+    }
+    #[test]
+    fn pairing_denial_and_shutdown_leave_no_saved_peer() {
+        let hd = Directory::new("denied-host");
+        let vd = Directory::new("denied-viewer");
+        let mut host = ScreenHost::start("127.0.0.1:0", 640, 480, 30).unwrap();
+        host.enable_devices(hd.0.clone(), "Phone").unwrap();
+        let port = host.devices.as_ref().unwrap().address.port();
+        let pair =
+            crate::devices::PairClient::start(format!("127.0.0.1:{port}"), vd.0.clone()).unwrap();
+        wait(|| pair.prompt.status().starts_with("CODE "));
+        pair.prompt.decide(false);
+        wait(|| pair.prompt.status().starts_with("ERROR "));
+        assert!(trinix_security::store::DeviceStore::open(&vd.0)
+            .unwrap()
+            .list()
+            .is_empty());
+        assert!(trinix_security::store::DeviceStore::open(&hd.0)
+            .unwrap()
+            .list()
+            .is_empty());
+        host.pair_renew();
+        drop(pair);
+        let pair =
+            crate::devices::PairClient::start(format!("127.0.0.1:{port}"), vd.0.clone()).unwrap();
+        wait(|| pair.prompt.status().starts_with("CODE "));
+        let start = Instant::now();
+        drop(host);
+        drop(pair);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
     #[test]
     fn stop_cancels_an_unauthenticated_stalled_peer() {

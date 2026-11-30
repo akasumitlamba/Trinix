@@ -385,6 +385,9 @@ mod desktop {
         let viewers = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
         let controller = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
         let registry = trinix_host::resume::ResumeRegistry::default();
+        let video_limits = std::sync::Arc::new(std::sync::Mutex::new(
+            trinix_host::negotiation::VideoLimits::default(),
+        ));
         let mut tasks = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
@@ -405,6 +408,7 @@ mod desktop {
                     let(mut stream,device_route)=peer?;
                     let Ok(permit)=viewers.clone().try_acquire_owned() else {drop(stream);continue;};
                     let pairing=pairing.clone();let identity=identity.clone();let device_identity=device_identity.clone();let directory=directory.clone();let registry=registry.clone();let factory=factory.clone();let controller=controller.clone();
+                    let video_limits = video_limits.clone();
                     tasks.spawn(async move {
                         let _permit=permit;
                         let device_route = if device_route {
@@ -414,19 +418,26 @@ mod desktop {
                                 Err(_) => {if let Some(pairing)=pairing {pairing.record_failure();pairing.publish_status();} return Ok(());},
                             }
                         } else {false};
-                        let (transport,peer):(Box<dyn trinix_core::Transport>,Option<trinix_security::AuthenticatedPeer>)=if paired || device_route {
+                        let (mut transport,peer):(Box<dyn trinix_core::Transport>,Option<trinix_security::AuthenticatedPeer>)=if paired || device_route {
                             let (tls,peer)=trinix_security::pairing::asynchronous::accept_authenticated(stream,device_identity.as_deref().ok_or("Device identity unavailable")?,&directory).await?;
                             (Box::new(trinix_core::FramedTransport::from_stream(tls)),Some(peer))
                         } else if let Some(identity)=identity {
                             let (tls,peer)=trinix_security::asynchronous::accept_authenticated(stream,&identity).await?;
                             (Box::new(trinix_core::FramedTransport::from_stream(tls)),Some(peer))
                         } else {(Box::new(trinix_core::TcpTransport::new(stream)?),None)};
+                        let first = tokio::time::timeout(Duration::from_secs(5), transport.recv()).await??;
+                        let max_edge = video_limits.lock().unwrap_or_else(|e| e.into_inner()).requested(&first);
+                        let transport: Box<dyn trinix_core::Transport> = Box::new(trinix_host::negotiation::PrefetchedTransport { first: Some(first), inner: transport });
+                        let session_id = if secure {trinix_security::random_session_id()?} else {1};
+                        video_limits.lock().unwrap_or_else(|e| e.into_inner()).remember(session_id, max_edge);
                         let (pipeline,config,input)=tokio::task::spawn_blocking(move ||->Result<_,Error>{
                             let(capture,width,height)=factory.capture(fps,monitor)?;
-                            let encoder=Codec(GstEncoder::new(EncoderConfig{width,height,fps,bitrate_kbps:bitrate,format:PixelFormat::Rgba,..Default::default()})?);
+                            let encoder_config=EncoderConfig{width,height,fps,bitrate_kbps:bitrate,format:PixelFormat::Rgba,..Default::default()};
+                            let encoder=Codec(match max_edge {Some(edge)=>GstEncoder::for_mobile(encoder_config,edge)?,None=>GstEncoder::new(encoder_config)?});
+                            let (video_width,video_height)=encoder.0.output_dimensions();
                             let pipeline=Pipeline::new(capture,encoder,fps)?.with_bitrate(bitrate)?;
                             let input=if allow_control && !device_route {factory.input(width,height)?.map(|backend|Box::new(trinix_host::input::ExclusiveInput::new(backend,controller)) as Box<dyn trinix_host::input::InputTarget>)}else{None};
-                            let config=SessionConfig{session_id:if secure {trinix_security::random_session_id()?} else {1},codec:trinix_core::Codec::H264,width,height,fps,write_timeout:Duration::from_secs(2),handshake_timeout:Duration::from_secs(5),idle_timeout:Duration::from_secs(idle_timeout_secs)};
+                            let config=SessionConfig{session_id,codec:trinix_core::Codec::H264,width:video_width,height:video_height,fps,write_timeout:Duration::from_secs(2),handshake_timeout:Duration::from_secs(5),idle_timeout:Duration::from_secs(idle_timeout_secs)};
                             Ok((pipeline,config,input))
                         }).await??;
                         if let Some(peer)=peer {serve_authenticated(transport,pipeline,config,input,peer,registry).await} else {serve_with_input(transport,pipeline,config,input).await}

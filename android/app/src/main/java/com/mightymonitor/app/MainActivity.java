@@ -10,8 +10,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.TextureView;
+import android.view.Surface;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -27,12 +27,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Platform UI and video decoding only. The screen-sharing protocol lives in Rust. */
-public final class MainActivity extends Activity implements SurfaceHolder.Callback {
+public final class MainActivity extends Activity implements TextureView.SurfaceTextureListener {
     public static final int ADDRESS_ID = 101, TRUST_ID = 102, CONNECT_ID = 103, SHARE_TAB_ID = 104, SHARE_TRUST_ID = 105, SHARE_ID = 106, CONTROL_ID = 107, SHARE_CONTROL_ID = 108, VIDEO_ID = 109;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService cleanup = Executors.newSingleThreadExecutor();
     private final AtomicInteger renderedFrames = new AtomicInteger();
-    private SurfaceView video;
+    private TextureView video;
+    private Surface decoderSurface;
     private TextView status;
     private TextView emptyPreview;
     private TextView ownAddress, wifiBanner;
@@ -42,9 +43,57 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private boolean updatingControl, remoteControlActive, detailsExpanded, notificationPermissionDenied;
     public boolean isRemoteControlActive() {return remoteControlActive;}
     private Button connect;
+    private NearbyDevices nearbyDevices;
+    private LinearLayout nearbyRows;
+    private android.app.AlertDialog pairingDialog;
+    private String shownPairCode = "", lastPairStatus = "";
+    private boolean pairing;
+    private final Runnable refreshPairing = new Runnable() {
+        @Override public void run() {
+            try {
+                String client = pairing ? NativeBridge.pairStatus() : "";
+                String host = ScreenShareService.pairStatus();
+                String value = pairing ? client : host;
+                if (value.startsWith("CODE ")) {
+                    String key = (pairing ? "view:" : "share:") + value;
+                    if (!shownPairCode.equals(key)) {
+                        dismissPairPrompt(); shownPairCode = key;
+                        final boolean viewing = pairing;
+                        pairingDialog = new android.app.AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Check the code: " + value.substring(5))
+                            .setMessage("Both devices must show this code. Allow only a device you know.")
+                            .setPositiveButton("Yes, codes match", (d, which) -> decidePair(viewing, true))
+                            .setNegativeButton("Don't allow", (d, which) -> decidePair(viewing, false))
+                            .setOnCancelListener(d -> decidePair(viewing, false)).show();
+                    }
+                } else if (!value.equals(lastPairStatus)) {
+                    dismissPairPrompt(); shownPairCode = "";
+                    if (pairing && value.startsWith("DONE ")) {
+                        pairing = false; address.setText(value.substring(5)); NativeBridge.cancelPair();
+                        status.setText("Paired. Press Connect to view the screen.");
+                    } else if (value.startsWith("ERROR ")) {
+                        if (pairing) { pairing = false; NativeBridge.cancelPair(); status.setText(value.substring(6)); }
+                        else shareStatus.setText(value.substring(6));
+                    }
+                }
+                lastPairStatus = value;
+            } catch (Exception | UnsatisfiedLinkError error) { status.setText(ErrorText.plain(error)); }
+            handler.postDelayed(this, 200);
+        }
+    };
+    private void decidePair(boolean viewing, boolean yes) {
+        if (viewing) NativeBridge.decidePair(yes); else ScreenShareService.decidePair(yes);
+        if (viewing) status.setText(yes ? "Waiting for the other device to confirm…" : "Pairing cancelled");
+    }
+    private void dismissPairPrompt() { if (pairingDialog != null) { pairingDialog.dismiss(); pairingDialog = null; } }
+    private void beginPair(String value) {
+        try { disconnect("Pairing… Check the code on both devices."); NativeBridge.beginPair(value); pairing = true; shownPairCode = ""; lastPairStatus = ""; }
+        catch (Exception | UnsatisfiedLinkError error) { status.setText(ErrorText.plain(error)); }
+    }
+
     private MediaCodec codec;
     private long handle;
-    private boolean surfaceReady;
+    private boolean surfaceReady, pendingConnect;
     private byte[] pendingFrame;
     private int videoWidth, videoHeight;
     private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
@@ -72,6 +121,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     };
     private LinearLayout viewPage, sharePage;
+    private android.widget.ScrollView viewScroll;
     private TextView shareStatus;
     private Button share;
     private final Runnable refreshSharing = new Runnable() {
@@ -91,6 +141,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        NativeBridge.configure(new java.io.File(getFilesDir(), "devices").getAbsolutePath());
         notificationPermissionDenied = android.os.Build.VERSION.SDK_INT >= 33
                 && getPreferences(MODE_PRIVATE).getBoolean("notification_permission_requested", false)
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
@@ -120,11 +171,30 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         android.widget.ScrollView shareScroll = new android.widget.ScrollView(this);
         shareScroll.setFillViewport(true);
         shareScroll.addView(sharePage, new android.widget.FrameLayout.LayoutParams(-1, -2));
-        layout.addView(viewPage, new LinearLayout.LayoutParams(-1, 0, 1));
+        viewScroll = new android.widget.ScrollView(this);
+        viewScroll.setFillViewport(true);
+        viewScroll.addView(viewPage, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        layout.addView(viewScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         layout.addView(shareScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         shareScroll.setVisibility(View.GONE);
-        viewTab.setOnClickListener(v -> { viewPage.setVisibility(View.VISIBLE); shareScroll.setVisibility(View.GONE); styleTab(viewTab, true); styleTab(shareTab, false); });
-        shareTab.setOnClickListener(v -> { disconnect(getString(R.string.not_connected)); viewPage.setVisibility(View.GONE); shareScroll.setVisibility(View.VISIBLE); styleTab(viewTab, false); styleTab(shareTab, true); });
+        viewTab.setOnClickListener(v -> { viewScroll.setVisibility(View.VISIBLE); shareScroll.setVisibility(View.GONE); styleTab(viewTab, true); styleTab(shareTab, false); });
+        shareTab.setOnClickListener(v -> { disconnect(getString(R.string.not_connected)); viewScroll.setVisibility(View.GONE); shareScroll.setVisibility(View.VISIBLE); styleTab(viewTab, false); styleTab(shareTab, true); });
+        TextView nearbyTitle = text("Nearby sharing devices", 16, Color.rgb(30, 39, 35));
+        viewPage.addView(nearbyTitle, gapTop(8));
+        nearbyRows = column();
+        android.widget.ScrollView nearbyScroll = new android.widget.ScrollView(this);
+        nearbyScroll.addView(nearbyRows); viewPage.addView(nearbyScroll, gapTop(4, dp(112)));
+        LinearLayout discoveryActions = new LinearLayout(this);
+        Button search = new Button(this); search.setText("Search again"); styleButton(search, false);
+        search.setOnClickListener(v -> { if (nearbyDevices != null) nearbyDevices.refresh(); });
+        discoveryActions.addView(search, new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button scan = new Button(this); scan.setText("Scan QR"); scan.setId(110); styleButton(scan, false);
+        scan.setOnClickListener(v -> new com.google.zxing.integration.android.IntentIntegrator(this)
+            .setDesiredBarcodeFormats(com.google.zxing.integration.android.IntentIntegrator.QR_CODE)
+            .setPrompt("Scan the Trinix QR code on your other device")
+            .setBeepEnabled(false).setOrientationLocked(false).initiateScan());
+        discoveryActions.addView(scan, new LinearLayout.LayoutParams(0, dp(44), 1));
+        viewPage.addView(discoveryActions, gapTop(4));
         address = new EditText(this); address.setId(ADDRESS_ID); address.setSingleLine(true);
         address.setHint(R.string.link_paste_hint);
         address.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(512)});
@@ -144,7 +214,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             trusted.setOnCheckedChangeListener((v, checked) -> { if (!checked) disconnect(getString(R.string.not_connected)); });
         }
         LinearLayout buttons = new LinearLayout(this);
-        connect = new Button(this); connect.setId(CONNECT_ID); connect.setText(R.string.connect); connect.setEnabled(false); styleButton(connect, true); connect.setOnClickListener(v -> { if (handle != 0) disconnect(getString(R.string.not_connected)); else startViewing(); });
+        connect = new Button(this); connect.setId(CONNECT_ID); connect.setText(R.string.connect); connect.setEnabled(true); styleButton(connect, true); connect.setOnClickListener(v -> { if (handle != 0) disconnect(getString(R.string.not_connected)); else startViewing(); });
         buttons.addView(connect, new LinearLayout.LayoutParams(0, -2, 1));
         viewPage.addView(buttons, gapTop(10));
         LinearLayout controlBar = new LinearLayout(this);
@@ -158,7 +228,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             }).setNeutralButton(R.string.enter, (dialog, which) -> { try { if (handle != 0) {NativeBridge.key(handle,40,true);NativeBridge.key(handle,40,false);} } catch (Exception error) { android.util.Log.w("Trinix", "Could not send a key", error); disconnect(ErrorText.plain(error));} }).setNegativeButton(R.string.cancel, null).show();
         });
         status = text(getString(R.string.not_connected), 14, Color.rgb(83, 96, 88)); status.setPadding(0, dp(8), 0, dp(4)); viewPage.addView(status);
-        video = new SurfaceView(this); video.setId(VIDEO_ID); video.getHolder().addCallback(this); video.setBackgroundColor(Color.BLACK);
+        video = new TextureView(this); video.setId(VIDEO_ID); video.setSurfaceTextureListener(this);
         video.setFocusableInTouchMode(true);
         video.setOnFocusChangeListener((v, focused) -> {if (!focused && handle != 0 && remoteControlActive) {try {NativeBridge.releaseInput(handle);} catch (Exception error) {android.util.Log.w("Trinix", "Could not release control", error); disconnect(ErrorText.plain(error));}}});
         video.setOnTouchListener((v, event) -> {
@@ -182,10 +252,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         });
         video.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> fitVideo());
         android.widget.FrameLayout viewport = new android.widget.FrameLayout(this);
+        viewport.setBackground(rounded(Color.rgb(235, 241, 237)));
+        viewport.setClipToOutline(true);
         viewport.addView(video, new android.widget.FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         emptyPreview = text(getString(R.string.empty_preview), 16, Color.rgb(83, 96, 88)); emptyPreview.setGravity(Gravity.CENTER); emptyPreview.setBackground(rounded(Color.rgb(235, 241, 237))); emptyPreview.setPadding(dp(24), dp(24), dp(24), dp(24));
         viewport.addView(emptyPreview, new android.widget.FrameLayout.LayoutParams(-1, -1));
-        LinearLayout.LayoutParams viewportParams = new LinearLayout.LayoutParams(-1, 0, 1);
+        LinearLayout.LayoutParams viewportParams = new LinearLayout.LayoutParams(-1, dp(240));
         viewportParams.topMargin = dp(8);
         viewPage.addView(viewport, viewportParams);
         TextView heading = text(getString(R.string.share_instruction), 22, Color.rgb(30, 39, 35)); heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)); heading.setPadding(0, dp(12), 0, dp(4)); sharePage.addView(heading);
@@ -202,6 +274,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
             shareStatus.setText(R.string.link_copied);
         });
+        Button renewPairing = new Button(this); renewPairing.setText("Open pairing for one minute"); styleButton(renewPairing, false); sharePage.addView(renewPairing, gapTop(8));
+        renewPairing.setOnClickListener(v -> { ScreenShareService.renewPair(); shareStatus.setText("Pairing is open. Select this phone on your other device."); });
         details = new Button(this); details.setText(R.string.details); styleButton(details, false); sharePage.addView(details, gapTop(8));
         ownAddress = text("", 16, Color.rgb(30, 39, 35)); ownAddress.setTextIsSelectable(true); ownAddress.setVisibility(View.GONE); sharePage.addView(ownAddress, gapTop(4));
         details.setOnClickListener(v -> { detailsExpanded = !detailsExpanded; ownAddress.setVisibility(detailsExpanded ? View.VISIBLE : View.GONE); details.setText(detailsExpanded ? R.string.hide_details : R.string.details); });
@@ -227,9 +301,9 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             }
             requestScreenCapture();
         });
-        setContentView(layout); handler.post(refreshSharing);
+        setContentView(layout); handler.post(refreshSharing); handler.post(refreshPairing);
         String incoming = getIntent().getDataString();
-        if (android.content.Intent.ACTION_VIEW.equals(getIntent().getAction()) && incoming != null && incoming.startsWith("mightymonitor://") && incoming.length() <= 512) address.setText(incoming);
+        if (android.content.Intent.ACTION_VIEW.equals(getIntent().getAction()) && incoming != null) receiveLink(incoming);
 
     }
     @Override protected void onNewIntent(android.content.Intent intent) { super.onNewIntent(intent); setIntent(intent); recreate(); }
@@ -246,17 +320,21 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, height); params.topMargin = dp(top); return params;
     }
     private void styleButton(Button button, boolean primary) {
-        button.setAllCaps(false); button.setTextSize(16); button.setElevation(0); button.setStateListAnimator(null); button.setMinHeight(dp(48)); button.setPadding(dp(14), dp(10), dp(14), dp(10));
+        button.setDefaultFocusHighlightEnabled(false); button.setBackgroundTintList(null); button.setAllCaps(false); button.setTextSize(16); button.setElevation(0); button.setStateListAnimator(null); button.setMinHeight(dp(48)); button.setPadding(dp(14), dp(10), dp(14), dp(10));
         android.graphics.drawable.StateListDrawable background = new android.graphics.drawable.StateListDrawable();
         background.addState(new int[]{-android.R.attr.state_enabled}, rounded(Color.rgb(223, 231, 226)));
+        background.addState(new int[]{android.R.attr.state_focused}, rounded(Color.rgb(76, 124, 96)));
         background.addState(new int[]{android.R.attr.state_pressed}, rounded(Color.rgb(30, 91, 60)));
         background.addState(new int[]{}, rounded(primary ? Color.rgb(38, 115, 77) : Color.rgb(235, 241, 237)));
         button.setBackground(background); button.setTextColor(primary ? Color.WHITE : Color.rgb(30, 65, 43));
     }
     private void styleTab(Button button, boolean selected) {
-        button.setAllCaps(false); button.setTextSize(15); button.setElevation(0); button.setStateListAnimator(null);
+        button.setDefaultFocusHighlightEnabled(false); button.setBackgroundTintList(null); button.setAllCaps(false); button.setTextSize(15); button.setElevation(0); button.setStateListAnimator(null);
         button.setMinHeight(0); button.setMinimumHeight(0); button.setPadding(dp(8), 0, dp(8), 0);
-        button.setBackground(rounded(selected ? Color.WHITE : Color.TRANSPARENT));
+        android.graphics.drawable.StateListDrawable background = new android.graphics.drawable.StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused}, rounded(selected ? Color.WHITE : Color.rgb(223, 231, 226)));
+        background.addState(new int[]{}, rounded(selected ? Color.WHITE : Color.TRANSPARENT));
+        button.setBackground(background);
         button.setTextColor(selected ? Color.rgb(38, 115, 77) : Color.rgb(83, 96, 88));
         button.setTypeface(android.graphics.Typeface.create(selected ? "sans-serif-medium" : "sans-serif", android.graphics.Typeface.NORMAL));
         button.setSelected(selected);
@@ -264,6 +342,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private LinearLayout column() { LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL); return layout; }
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        com.google.zxing.integration.android.IntentResult scanned = com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(request, result, data);
+        if (scanned != null) { if (scanned.getContents() != null) receiveLink(scanned.getContents()); else status.setText("Scanning cancelled. You can scan again or paste a connection link."); return; }
         if (request == 200 && result == RESULT_OK && data != null) {
             android.content.Intent service = new android.content.Intent(this, ScreenShareService.class).putExtra("resultCode", result).putExtra("permission", data).putExtra("allowControl", shareControl.isChecked());
             startForegroundService(service);
@@ -286,8 +366,10 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private void startViewing() {
-        if (!surfaceReady) { status.setText(R.string.display_not_ready); return; }
-        if (!address.getText().toString().trim().startsWith("mightymonitor://") && !(trusted != null && trusted.isChecked())) { status.setText(R.string.link_paste_hint); return; }
+        viewScroll.post(() -> viewScroll.fullScroll(View.FOCUS_DOWN));
+        if (!surfaceReady) { pendingConnect = true; status.setText("Preparing the screen view…"); return; }
+        if (!address.getText().toString().trim().startsWith("mightymonitor://") && !address.getText().toString().trim().startsWith("paired://") && !address.getText().toString().trim().startsWith("trinix-pair://") && !(trusted != null && trusted.isChecked())) { status.setText(R.string.link_paste_hint); return; }
+        if (address.getText().toString().trim().startsWith("trinix-pair://")) { beginPair(address.getText().toString().trim()); return; }
         disconnect(getString(R.string.connecting));
         try {
             String endpoint = address.getText().toString().trim();
@@ -323,7 +405,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, videoWidth, videoHeight);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16 * 1024 * 1024);
-            codec.configure(format, video.getHolder().getSurface(), null, 0);
+            if (android.os.Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            codec.configure(format, decoderSurface, null, 0);
             codec.start();
             fitVideo();
         } else if (event[0] == 3) {
@@ -374,6 +457,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (codec != null) { try { codec.stop(); } catch (IllegalStateException ignored) {} codec.release(); codec = null; }
     }
     private void disconnect(String message) {
+        pendingConnect = false;
         remoteControlActive = false;
         if (viewControl != null) {updatingControl = true; viewControl.setChecked(false); viewControl.setVisibility(View.GONE); keyboard.setVisibility(View.GONE); updatingControl = false;}
         handler.removeCallbacks(pump);
@@ -385,9 +469,41 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (status != null) status.setText(message);
     }
     public int getRenderedFrames() { return renderedFrames.get(); }
-    @Override public void surfaceCreated(SurfaceHolder holder) { surfaceReady = true; connect.setEnabled(true); }
-    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { fitVideo(); }
-    @Override public void surfaceDestroyed(SurfaceHolder holder) { surfaceReady = false; connect.setEnabled(false); disconnect(getString(R.string.display_closed)); }
-    @Override public void onPause() { disconnect(getString(R.string.not_connected)); super.onPause(); }
-    @Override public void onDestroy() { disconnect(getString(R.string.not_connected)); handler.removeCallbacks(refreshSharing); cleanup.shutdown(); super.onDestroy(); }
+    @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture texture, int width, int height) {
+        decoderSurface = new Surface(texture); surfaceReady = true;
+        if (pendingConnect) { pendingConnect = false; startViewing(); }
+    }
+    @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture texture, int width, int height) { fitVideo(); }
+    @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture texture) {
+        surfaceReady = false; disconnect(getString(R.string.display_closed));
+        if (decoderSurface != null) { decoderSurface.release(); decoderSurface = null; }
+        return true;
+    }
+    @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture texture) { }
+    private void receiveLink(String value) {
+        value = value.trim();
+        if (value.length() > 512 || !(value.startsWith("mightymonitor://") || value.startsWith("trinix-pair://"))) { status.setText("This is not a Trinix QR code or connection link."); return; }
+        address.setText(value);
+        status.setText(value.startsWith("trinix-pair://") ? "Pairing code scanned. Press Connect, then check the code on both devices." : "Connection link scanned. Press Connect to view the screen.");
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        nearbyDevices = new NearbyDevices(this, (devices, message) -> {
+            nearbyRows.removeAllViews();
+            if (devices.isEmpty()) nearbyRows.addView(text(message.isEmpty() ? "No sharing devices found. Start sharing on the other device and use the same Wi-Fi." : message, 13, Color.rgb(83,96,88)));
+            for (NearbyDevices.Device device : devices.values()) {
+                Button row = new Button(this); row.setText(device.name); styleButton(row, false);
+                row.setOnClickListener(v -> { try {
+                    String saved = NativeBridge.savedEndpoint(device.id, device.route);
+                    if (saved.isEmpty()) beginPair(device.route); else { address.setText(saved); startViewing(); }
+                } catch (Exception error) { status.setText(ErrorText.plain(error)); } });
+                nearbyRows.addView(row, new LinearLayout.LayoutParams(-1, dp(44)));
+            }
+        });
+        nearbyDevices.start();
+    }
+    @Override protected void onStop() { if (nearbyDevices != null) { nearbyDevices.close(); nearbyDevices = null; } super.onStop(); }
+    @Override protected void onResume() { super.onResume(); handler.removeCallbacks(refreshPairing); handler.post(refreshPairing); }
+    @Override public void onPause() { handler.removeCallbacks(refreshPairing); dismissPairPrompt(); shownPairCode = ""; disconnect(getString(R.string.not_connected)); super.onPause(); }
+    @Override public void onDestroy() { disconnect(getString(R.string.not_connected)); handler.removeCallbacks(refreshSharing); handler.removeCallbacks(refreshPairing); dismissPairPrompt(); NativeBridge.cancelPair(); cleanup.shutdown(); super.onDestroy(); }
 }

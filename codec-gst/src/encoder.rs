@@ -51,9 +51,25 @@ pub struct Encoder {
     info: video::VideoInfo,
     backend: String,
     next_pts: u64,
+    output_dimensions: (u32, u32),
 }
 impl Encoder {
     pub fn new(config: EncoderConfig) -> Result<Self> {
+        let dimensions = (config.width, config.height);
+        Self::with_output(config, dimensions, false)
+    }
+    /// Android requests a bounded baseline stream for older hardware decoders.
+    pub fn for_mobile(config: EncoderConfig, max_edge: u32) -> Result<Self> {
+        if !(2..=8192).contains(&max_edge) {
+            return Err(error("invalid mobile canvas limit"));
+        }
+        let dimensions = mobile_dimensions(config.width, config.height, max_edge);
+        Self::with_output(config, dimensions, true)
+    }
+    pub fn output_dimensions(&self) -> (u32, u32) {
+        self.output_dimensions
+    }
+    fn with_output(config: EncoderConfig, dimensions: (u32, u32), baseline: bool) -> Result<Self> {
         gst::init().map_err(error)?;
         if config.width == 0
             || config.height == 0
@@ -90,7 +106,20 @@ impl Encoder {
                 "vaapih264enc" => format!("max-bframes=0 keyframe-period={} bitrate={}", config.key_int_max, config.bitrate_kbps),
                 _ => format!("tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max={} bitrate={} byte-stream=true threads=2", config.key_int_max, config.bitrate_kbps),
             };
-            let description = format!("appsrc name=input format=time is-live=true max-buffers=1 ! videoconvert ! video/x-raw,format=I420 ! {backend} name=encoder {settings} ! video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=output sync=false async=false max-buffers=1");
+            let scale = if dimensions != (config.width, config.height) {
+                format!(
+                    "videoscale ! video/x-raw,width={},height={} ! ",
+                    dimensions.0, dimensions.1
+                )
+            } else {
+                String::new()
+            };
+            let profile = if baseline {
+                ",profile=constrained-baseline"
+            } else {
+                ""
+            };
+            let description = format!("appsrc name=input format=time is-live=true max-buffers=1 ! videoconvert ! video/x-raw,format=I420 ! {scale}{backend} name=encoder {settings} ! video/x-h264,stream-format=byte-stream,alignment=au{profile} ! appsink name=output sync=false async=false max-buffers=1");
             let caps = info.to_caps().map_err(error)?;
             // Factories can be installed without a working device/driver. Probe actual
             // output, then recreate so the caller's first frame still carries SPS/PPS.
@@ -111,6 +140,7 @@ impl Encoder {
                         info,
                         backend: backend.into(),
                         next_pts: 0,
+                        output_dimensions: dimensions,
                     })
                 }
                 Err(e) => last_error = e,
@@ -211,5 +241,25 @@ impl trinix_core::traits::Encoder for Encoder {
     }
     fn set_bitrate_kbps(&mut self, kbps: u32) -> std::result::Result<(), trinix_core::CodecError> {
         Ok(Encoder::set_bitrate_kbps(self, kbps)?)
+    }
+}
+
+fn mobile_dimensions(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= edge {
+        return (width, height);
+    }
+    let even =
+        |value: u32| ((u64::from(value) * u64::from(edge) / u64::from(longest)) as u32 & !1).max(2);
+    (even(width), even(height))
+}
+#[cfg(test)]
+mod mobile_tests {
+    use super::*;
+    #[test]
+    fn scales_landscape_and_portrait_without_upscaling() {
+        assert_eq!(mobile_dimensions(1920, 1200, 1280), (1280, 800));
+        assert_eq!(mobile_dimensions(1200, 1920, 1280), (800, 1280));
+        assert_eq!(mobile_dimensions(640, 480, 1280), (640, 480));
     }
 }

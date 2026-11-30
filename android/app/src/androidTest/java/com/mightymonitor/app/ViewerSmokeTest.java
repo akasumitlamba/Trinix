@@ -42,6 +42,8 @@ public final class ViewerSmokeTest {
         });
         while (app.getRenderedFrames() < 3 && System.currentTimeMillis() < deadline) Thread.sleep(100);
         assertTrue("Android MediaCodec never presented desktop H.264 frames", app.getRenderedFrames() >= 3);
+        Thread.sleep(200);
+        saveScreenshot("view-playing");
     }
 
     @Test public void capturesPhoneScreenAndDecodesThroughRustHost() throws Exception {

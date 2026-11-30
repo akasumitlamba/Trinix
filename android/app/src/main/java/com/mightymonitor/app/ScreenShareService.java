@@ -31,9 +31,11 @@ public final class ScreenShareService extends Service {
     private MediaCodec encoder;
     private VirtualDisplay display;
     private Surface input;
-    private long host;
+    private volatile long host;
+    private NearbyDevices nearby;
     private byte[] codecHeaders = new byte[0];
-    private boolean closed, failed;
+    private volatile boolean closed;
+    private boolean failed;
     private int bitrate = 4_000_000;
     private long lastKeyRequest;
     private MediaProjection.Callback projectionCallback;
@@ -75,6 +77,13 @@ public final class ScreenShareService extends Service {
         android.util.Log.i("Trinix", "Capture " + width + "x" + height + " at " + fps + " fps");
         captureWidth = width; captureHeight = height;
         host = NativeBridge.startHost("0.0.0.0:5000", width, height, fps);
+        NativeBridge.configure(new java.io.File(getFilesDir(), "devices").getAbsolutePath());
+        String[] device = NativeBridge.enableHostDevices(host, android.os.Build.MODEL).split("\n");
+        new Handler(Looper.getMainLooper()).post(() -> {
+            if (closed) return;
+            nearby = new NearbyDevices(this, (devices, message) -> { if (!message.isEmpty()) summary = message; });
+            nearby.advertise(device[0], device[1], Integer.parseInt(device[2]));
+        });
         String address = localAddress();
         invitation = address == null ? "" : NativeBridge.hostInvite(host, address);
         NativeBridge.allowHostControl(host, allowControl);
@@ -169,12 +178,17 @@ public final class ScreenShareService extends Service {
             worker.postDelayed(this, 16);
         }
     };
+    public static String pairStatus() { ScreenShareService service = current; return service == null || service.host == 0 ? "" : NativeBridge.hostPairStatus(service.host); }
+    public static void decidePair(boolean yes) { ScreenShareService service = current; if (service != null && service.host != 0) NativeBridge.decideHostPair(service.host, yes); }
+    public static void renewPair() { ScreenShareService service = current; if (service != null && service.host != 0) NativeBridge.renewHostPair(service.host); }
     public static String localAddress() {
         try { for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) for (InetAddress address : Collections.list(network.getInetAddresses())) if (address instanceof Inet4Address && address.isSiteLocalAddress() && !address.isLoopbackAddress()) return address.getHostAddress() + ":5000"; } catch (Exception ignored) { }
         return null;
     }
     @Override public void onDestroy() {
         if (current == this) { current = null; if (!failed) summary = getString(R.string.not_sharing); }
+        closed = true;
+        if (nearby != null) { nearby.close(); nearby = null; }
         sharing = false; allowControl = false; invitation = ""; RemoteControlService.stopInput();
         worker.post(() -> {
             closed = true; worker.removeCallbacks(update); worker.removeCallbacks(drainInput);

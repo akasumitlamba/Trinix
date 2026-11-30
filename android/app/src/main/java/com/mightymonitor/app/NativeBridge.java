@@ -4,6 +4,17 @@ package com.mightymonitor.app;
 public final class NativeBridge {
     static { System.loadLibrary("mightymonitor_android"); }
     private NativeBridge() {}
+    public static native String deviceId();
+    public static native void configure(String directory);
+    public static native String savedEndpoint(String id, String route);
+    public static native void beginPair(String routeOrOffer);
+    public static native String pairStatus();
+    public static native void decidePair(boolean yes);
+    public static native void cancelPair();
+    public static native String enableHostDevices(long host, String name);
+    public static native String hostPairStatus(long host);
+    public static native void decideHostPair(long host, boolean yes);
+    public static native void renewHostPair(long host);
     public static native long connect(String address);
     public static native byte[] poll(long handle);
     public static native boolean releaseInput(long handle);

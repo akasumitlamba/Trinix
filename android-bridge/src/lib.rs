@@ -16,6 +16,7 @@ use trinix_core::{
     encode_stream_frame, pong_rtt_us, Codec, FrameDecoder, InputEvent, Message, MonotonicClock,
     NetStats, Role, PROTOCOL_VERSION,
 };
+pub mod devices;
 pub mod hosting;
 mod socket;
 use socket::{Connection, FrameWriter};
@@ -65,14 +66,10 @@ impl Client {
     /// Accept literal IP:port endpoints (including bracketed IPv6), avoiding
     /// unbounded DNS resolution on an Android UI call.
     pub fn connect(address: &str) -> io::Result<Self> {
-        // Persistent pairing is currently an asynchronous desktop capability.
-        if address.trim().starts_with("paired://") {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Paired endpoints are not supported by this client",
-            ));
-        }
-        let address = Endpoint::parse(address, true)?;
+        Self::connect_in(address, None)
+    }
+    pub fn connect_in(address: &str, directory: Option<&std::path::Path>) -> io::Result<Self> {
+        let address = Endpoint::parse_in(address, true, directory)?;
         let shared = Arc::new(Shared {
             events: Mutex::new(VecDeque::new()),
             stopped: Arc::new(AtomicBool::new(false)),
@@ -223,23 +220,38 @@ fn connection(
         .unwrap_or_else(|e| e.into_inner())
         .clear();
     shared.emit(vec![6, 0, 0]);
-    let stream = TcpStream::connect_timeout(&address.address(), Duration::from_secs(2))?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut stream = match address {
-        Endpoint::Secure(invitation) => Connection::Secure(blocking::connect_cancellable(
-            stream,
-            invitation,
-            shared.stopped.clone(),
-        )?),
-        Endpoint::Legacy(_) => Connection::Plain(stream),
-        Endpoint::Paired { .. } => {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Paired endpoints are not supported by this client",
-            )
-            .into())
+        Endpoint::Paired {
+            address,
+            identity,
+            peer,
+        } => {
+            let runtime = devices::runtime()?;
+            let tls = runtime.block_on(async {
+                devices::cancellable(&shared.stopped, async {
+                    let stream = devices::dial(*address, false).await?;
+                    trinix_security::pairing::asynchronous::connect(stream, identity, peer).await
+                })
+                .await
+            })?;
+            Connection::Secure(blocking::SecureChannel::from_paired_client(
+                tls,
+                shared.stopped.clone(),
+            )?)
+        }
+        _ => {
+            let stream = TcpStream::connect_timeout(&address.address(), Duration::from_secs(2))?;
+            stream.set_nodelay(true)?;
+            stream.set_read_timeout(Some(Duration::from_millis(100)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            match address {
+                Endpoint::Secure(invitation) => Connection::Secure(blocking::connect_cancellable(
+                    stream,
+                    invitation,
+                    shared.stopped.clone(),
+                )?),
+                _ => Connection::Plain(stream),
+            }
         }
     };
     let first = match *session_id {
@@ -251,7 +263,11 @@ fn connection(
             proto_version: PROTOCOL_VERSION,
             device_name: "Trinix Android".into(),
             role: Role::Viewer,
-            capabilities: vec!["h264".into(), "input-v1".into()],
+            capabilities: vec![
+                "h264".into(),
+                "input-v1".into(),
+                "h264-max-edge=1280".into(),
+            ],
         },
     };
     send(&mut stream, first)?;

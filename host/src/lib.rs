@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod abr;
 pub mod input;
+pub mod negotiation;
 pub mod pipeline;
 pub mod resume;
 pub mod session;

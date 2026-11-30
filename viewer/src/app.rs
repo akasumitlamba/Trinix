@@ -95,6 +95,10 @@ impl App {
                 .build()?,
         })
     }
+    fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.fullscreen = enabled;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+    }
     fn disconnect(&mut self) {
         self.commands = None;
         self.input_focused = false;
@@ -174,7 +178,7 @@ impl App {
             if self.nearby.searching {
                 hint(ui, "Looking for devices…");
             } else if self.nearby.rows.is_empty() {
-                hint(ui, "No devices found nearby.");
+                hint(ui, "No sharing devices found. Start sharing on the other device and use the same Wi-Fi.");
             }
             let mut selected = None;
             for (index, row) in self.nearby.rows.iter().enumerate() {
@@ -389,8 +393,8 @@ impl Drop for App {
         }
     }
 }
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+impl App {
+    pub fn draw(&mut self, ctx: &egui::Context) {
         if self.page == Page::View
             && self.browse.is_none()
             && self.last_browse.elapsed() >= std::time::Duration::from_secs(10)
@@ -399,7 +403,12 @@ impl eframe::App for App {
             self.browse = crate::devices::browse().ok();
             self.last_browse = std::time::Instant::now();
         }
-        if let Some(result) = self.browse.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(mut result) = self.browse.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            if let Ok(identity) = trinix_security::store::config_dir()
+                .and_then(|directory| trinix_security::pairing::DeviceIdentity::open(&directory))
+            {
+                result.retain(|device| device.metadata.id() != identity.id());
+            }
             let paired = trinix_security::store::config_dir()
                 .and_then(|directory| trinix_security::store::DeviceStore::open(&directory))
                 .map(|store| store.list())
@@ -468,12 +477,20 @@ impl eframe::App for App {
             }
         }
         self.ensure_theme(ctx);
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.fullscreen {
-            self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        let toggle_fullscreen =
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11));
+        if toggle_fullscreen && self.texture.is_some() {
+            self.set_fullscreen(ctx, !self.fullscreen);
         }
-        self.show_navigation(ctx);
-        self.show_toolbar(ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            && self.fullscreen
+        {
+            self.set_fullscreen(ctx, false);
+        }
+        if !self.fullscreen {
+            self.show_navigation(ctx);
+            self.show_toolbar(ctx);
+        }
         if self.page != Page::View && self.input_focused {
             self.command(crate::net::ControlAction::Input(
                 trinix_core::InputEvent::ReleaseAll,
@@ -481,8 +498,15 @@ impl eframe::App for App {
             self.input_focused = false;
             self.input_modifiers = egui::Modifiers::NONE;
         }
-        let mut out = self.output.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(p) = out.picture.take() {
+        // Release the shared slot before conversion/upload so decoding can publish
+        // the newest picture while the UI renders the previous one.
+        let picture = self
+            .output
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .picture
+            .take();
+        if let Some(p) = picture {
             if let Some(rgb) = crate::render::rgb(&p) {
                 let image = egui::ColorImage::from_rgb([p.width as usize, p.height as usize], &rgb);
                 match &mut self.texture {
@@ -492,10 +516,14 @@ impl eframe::App for App {
                             Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR))
                     }
                 }
-                out.stats.present_ms = p.decoded.elapsed().as_secs_f64() * 1000.0;
-                eprintln!("decode->present submission: {:.2} ms", out.stats.present_ms);
+                self.output
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .stats
+                    .present_ms = p.decoded.elapsed().as_secs_f64() * 1000.0;
             }
         }
+        let out = self.output.lock().unwrap_or_else(|p| p.into_inner());
         let snapshot = ViewSnapshot {
             control_available: out.control_available,
             controlling: out.controlling,
@@ -507,17 +535,39 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(CANVAS)
-                    .inner_margin(egui::Margin::same(16)),
+                    .fill(if self.fullscreen {
+                        egui::Color32::BLACK
+                    } else {
+                        CANVAS
+                    })
+                    .inner_margin(egui::Margin::same(if self.fullscreen { 0 } else { 16 })),
             )
             .show(ctx, |ui| {
-                if self.page == Page::Share {
+                if self.fullscreen {
+                    self.show_picture(ui, ctx, snapshot.controlling);
+                } else if self.page == Page::Share {
                     self.show_share(ui, ctx);
                 } else {
                     self.show_view(ui, ctx, &snapshot);
                 }
             });
+        if self.fullscreen {
+            egui::Area::new(egui::Id::new("fullscreen-exit"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+                .show(ctx, |ui| {
+                    if ui.button("Exit full screen · Esc").clicked() {
+                        self.set_fullscreen(ctx, false);
+                    }
+                });
+        }
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
     }
 }
 
@@ -688,10 +738,7 @@ impl App {
                                 })
                                 .clicked()
                         {
-                            self.fullscreen = !self.fullscreen;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
-                                self.fullscreen,
-                            ));
+                            self.set_fullscreen(ctx, !self.fullscreen);
                         }
                     });
                 });
@@ -891,9 +938,12 @@ impl App {
                 if controlling {
                     egui::Sense::click_and_drag()
                 } else {
-                    egui::Sense::hover()
+                    egui::Sense::click()
                 },
             ));
+            if response.double_clicked() && !controlling {
+                self.set_fullscreen(ctx, !self.fullscreen);
+            }
             if controlling
                 && (response.clicked()
                     || response.drag_started()
@@ -1182,7 +1232,10 @@ impl App {
             if let Some((_, code)) = &self.share_qr {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("QR code for pairing").color(TEXT));
-                hint(ui, "In-app scanning is not available yet.");
+                hint(
+                    ui,
+                    "On your phone, open View → Scan QR, then confirm the code on both devices.",
+                );
                 ui.add_space(8.0);
                 paint_qr(ui, code);
             }
@@ -1455,4 +1508,57 @@ fn local_endpoint() -> String {
         .map(|a| a.ip())
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     format!("{ip}:5000")
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::*;
+    #[test]
+    fn f11_uses_entire_window_for_video_and_escape_restores_controls() {
+        let ctx = egui::Context::default();
+        let mut app = App::new().unwrap();
+        app.last_browse = std::time::Instant::now();
+        app.texture = Some(ctx.load_texture(
+            "test-video",
+            egui::ColorImage::new([2, 4], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        ));
+        let video_id = app.texture.as_ref().unwrap().id();
+        let input = |key| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let output = ctx.run(input(egui::Key::F11), |ctx| app.draw(ctx));
+        assert!(app.fullscreen);
+        let rect = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Rect(rect) if rect.fill_texture_id() == video_id => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("video image should be drawn in fullscreen");
+        assert!(
+            (rect.height() - 800.0).abs() < 1.0,
+            "fullscreen video lost height to controls: {rect:?}"
+        );
+        assert!(
+            (rect.width() - 400.0).abs() < 1.0,
+            "portrait aspect ratio changed: {rect:?}"
+        );
+        let _ = ctx.run(input(egui::Key::Escape), |ctx| app.draw(ctx));
+        assert!(!app.fullscreen);
+    }
 }

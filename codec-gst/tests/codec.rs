@@ -188,3 +188,19 @@ fn hardware_preference_falls_back_and_validates_config() {
     assert!(Encoder::new(config(0, 90)).is_err());
     assert!(Encoder::new(config(161, 90)).is_err());
 }
+
+#[test]
+fn mobile_stream_scales_full_desktop_to_older_decoder_canvas() {
+    if !available() {
+        return;
+    }
+    let mut encoder = Encoder::for_mobile(config(1920, 1200), 1280).unwrap();
+    assert_eq!(encoder.output_dimensions(), (1280, 800));
+    let mut decoder = Decoder::new().unwrap();
+    let raw = synthetic(1920, 1200, 0);
+    let packet = encoder.encode_frame(&raw, 0).unwrap();
+    assert!(packet.is_keyframe);
+    let frame = decoder.decode_frame(&packet.data, 0).unwrap();
+    assert_eq!((frame.width, frame.height), (1280, 800));
+    assert_eq!(frame.data.len(), 1280 * 800 * 3 / 2);
+}

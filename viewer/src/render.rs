@@ -15,18 +15,38 @@ pub fn rgb(p: &Picture) -> Option<Vec<u8>> {
     let mut rgb = Vec::with_capacity(y_size * 3);
     for y in 0..h {
         for x in 0..w {
-            let c = p.i420[y * w + x] as f32 - 16.0;
+            let c = i32::from(p.i420[y * w + x]) - 16;
             let uv = (y / 2) * (w / 2) + x / 2;
-            let d = p.i420[y_size + uv] as f32 - 128.0;
-            let e = p.i420[y_size + y_size / 4 + uv] as f32 - 128.0;
+            let d = i32::from(p.i420[y_size + uv]) - 128;
+            let e = i32::from(p.i420[y_size + y_size / 4 + uv]) - 128;
             for v in [
-                1.164 * c + 1.596 * e,
-                1.164 * c - 0.392 * d - 0.813 * e,
-                1.164 * c + 2.017 * d,
+                (298 * c + 409 * e + 128) >> 8,
+                (298 * c - 100 * d - 208 * e + 128) >> 8,
+                (298 * c + 516 * d + 128) >> 8,
             ] {
-                rgb.push(v.clamp(0.0, 255.0) as u8);
+                rgb.push(v.clamp(0, 255) as u8);
             }
         }
     }
     Some(rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limited_range_black_white_and_invalid_planes() {
+        let mut picture = Picture {
+            width: 2,
+            height: 2,
+            i420: vec![16, 235, 16, 235, 128, 128],
+            decoded: std::time::Instant::now(),
+        };
+        assert_eq!(
+            rgb(&picture).unwrap(),
+            vec![0, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255]
+        );
+        picture.i420.pop();
+        assert!(rgb(&picture).is_none());
+    }
 }

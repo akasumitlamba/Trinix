@@ -277,6 +277,14 @@ pub enum Endpoint {
 }
 impl Endpoint {
     pub fn parse(value: &str, allow_legacy: bool) -> io::Result<Self> {
+        Self::parse_in(value, allow_legacy, None)
+    }
+    /// Use an app-private credential directory on platforms without HOME.
+    pub fn parse_in(
+        value: &str,
+        allow_legacy: bool,
+        directory: Option<&std::path::Path>,
+    ) -> io::Result<Self> {
         let value = value.trim();
         if let Some(value) = value.strip_prefix("paired://") {
             let (id, route) = value
@@ -286,7 +294,10 @@ impl Endpoint {
                 .parse()
                 .map_err(|_| invalid("Invalid paired address"))?;
             validate_address(address)?;
-            let directory = store::config_dir()?;
+            let directory = directory
+                .map(std::path::Path::to_path_buf)
+                .map(Ok)
+                .unwrap_or_else(store::config_dir)?;
             let peer = store::DeviceStore::open(&directory)?.find(id)?;
             let identity = Arc::new(pairing::DeviceIdentity::open(&directory)?);
             return Ok(Self::Paired {

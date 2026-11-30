@@ -3,8 +3,8 @@
 Native Android UI/MediaCodec with the shared original Rust protocol via a narrow
 JNI bridge. View an existing PC screen or explicitly share the phone screen.
 Sharing uses private session links and pinned TLS 1.3. Optional remote input uses user-enabled Accessibility and optional IME services
-with per-share consent; see [remote control](../docs/REMOTE_CONTROL.md). Persistent
-device pairing is not implemented. Android can view a Linux virtual monitor;
+with per-share consent; see [remote control](../docs/REMOTE_CONTROL.md). Nearby discovery uses Android DNS-SD and the same mutually confirmed, persistent
+device pairing as the desktop. Devices are visible while sharing is active. Android can view a Linux virtual monitor;
 creating an extended desktop on the phone itself is outside the initial scope.
 
 Build requirements: JDK 17, Gradle 8.9, Android SDK 35/build-tools 35.0.0, NDK,
@@ -24,8 +24,11 @@ gradle assembleDebug
 
 Install app/build/outputs/apk/debug/app-debug.apk on an Android 8+ ARM device
 (or x86_64 emulator). Start sharing on the PC, copy its private connection link to the
-app, and press Connect. You can also scan the desktop QR code with your phone
-camera to open its private link in Trinix. Opening a link does not start
+app, and press Connect. You can also choose a nearby sharing device, or press
+**Scan QR** in View to scan the desktop pairing code inside Trinix. Confirm the
+matching six-digit code on both devices. Saved devices reconnect without a new
+code; the sharing device must still be sharing. The scanner also accepts private
+connection links. Opening a link does not start
 a connection until you press Connect. Disconnect/backgrounding
 stops the Rust worker and decoder. Rotation uses the same surface when possible;
 a surface loss closes viewing. Connections use pinned TLS; links expire when sharing stops.
@@ -61,9 +64,43 @@ Rust owns the original TCP/framing/message server. It handles Hello/Resume,
 configuration, sequence numbers, Ping/Pong, timed writes and bounded bitrate
 feedback. Only one viewer is served at a time. Queue overflow discards the old
 reference chain and requests a fresh keyframe, including SPS/PPS. A new viewer
-always starts on a keyframe. The original protocol is carried over authenticated TLS. Control is not enabled by this implementation.
+always starts on a keyframe. The original protocol is carried over authenticated TLS. Remote input requires the explicit per-share control permission described above.
 
 Both PC-to-phone playback and consent-based phone capture passed emulator tests
 on Android 10, 11, 14 and 16. Desktop decoder interoperability also passed for the capture milestone; the
 secure transport upgrade reruns that check. Physical Wi-Fi phone/PC verification
 remains pending. See [connection security](../docs/SECURE_CONNECTIONS.md).
+
+## Nearby devices and QR pairing
+
+Start sharing on the device whose screen you want to view, approve its capture
+prompt, and keep both devices on the same local network. In **View**, choose its
+name under **Nearby sharing devices**. New devices require the same six-digit
+code and approval on both screens. On Android, **Open pairing for one minute**
+renews an expired window; on desktop, use **Renew**. Denial or timeout saves no
+new peer. Stopping sharing unregisters the phone's DNS-SD service.
+
+Only the public name, device ID and protocol version appear in discovery.
+Invitations, bearer tokens and pairing secrets are never broadcast. A QR result
+fills the connection field; it does not start viewing automatically. The camera
+permission is requested only when opening the scanner. Cancelled scans and
+unrelated QR codes leave the previous connection field intact.
+
+Guest networks and wireless client isolation can prevent discovery or connections.
+Use a private connection link if multicast discovery is unavailable; network
+isolation still needs to be disabled on the network itself.
+
+## Tablet display compatibility
+
+Android viewers request a maximum H.264 edge of 1280 pixels in the existing
+Hello capabilities. Updated desktop hosts scale only those viewers, preserving
+aspect ratio and advertising the encoded dimensions in VideoConfig. Resume keeps
+the same limit. Desktop viewers retain native resolution. The Android viewer
+uses a TextureView and scrollable controls so landscape layouts retain a video
+canvas; Connect scrolls the canvas into view before preparing its decoder.
+
+The Linux viewer supports F11, the Full screen button, and double-clicking a
+view-only picture. Escape or the floating exit button restores the controls.
+Full screen hides the sidebar, connection controls, and toolbar and preserves
+the remote screen's aspect ratio. Optimized desktop builds convert and upload
+video without holding the decoded-picture mutex.
