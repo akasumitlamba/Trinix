@@ -45,6 +45,15 @@ if [[ " $TARGETS " == *" windows "* ]]; then
   cp docs/WINDOWS.md "$W/README-Windows.md"
   (cd "$(dirname "$W")" && rm -f "$OLDPWD/dist/TrinixUltra-${VERSION}-Windows-Portable.zip" && python3 -m zipfile -c "$OLDPWD/dist/TrinixUltra-${VERSION}-Windows-Portable.zip" TrinixUltra)
   echo "Windows: dist/TrinixUltra-${VERSION}-Windows-Portable.zip"
+  # Installer (NSIS: `sudo apt install nsis`, or unpacked by scripts/setup-windows-cross.sh)
+  MAKENSIS="$(command -v makensis || echo "$HOME/.local/trinix-sysroot/nsis/usr/bin/makensis")"
+  [ -d "$HOME/.local/trinix-sysroot/nsis/usr/share/nsis" ] && [ ! -x "$(command -v makensis || true)" ] && export NSISDIR="$HOME/.local/trinix-sysroot/nsis/usr/share/nsis"
+  if [ -x "$MAKENSIS" ]; then
+    "$MAKENSIS" -V2 -DVERSION="$VERSION" -DSRC="$W" -DICON="$PWD/assets/icon.ico" -DOUT="$PWD/dist/TrinixUltra-${VERSION}-Windows-Setup.exe" packaging/windows/installer.nsi
+    echo "Windows: dist/TrinixUltra-${VERSION}-Windows-Setup.exe"
+  else
+    echo "Windows installer skipped: makensis not found"
+  fi
 fi
 
 if [[ " $TARGETS " == *" android "* ]]; then
@@ -53,5 +62,5 @@ if [[ " $TARGETS " == *" android "* ]]; then
   echo "Android: dist/TrinixUltra-${VERSION}-Android.apk"
 fi
 
-(cd dist && sha256sum ./*.deb ./*.tar.gz ./*.zip ./*.apk 2>/dev/null | sed 's#\./##' > SHA256SUMS)
+(cd dist && sha256sum ./*.deb ./*.tar.gz ./*.zip ./*.exe ./*.apk 2>/dev/null | sed 's#\./##' > SHA256SUMS)
 ls -la dist

@@ -9,5 +9,6 @@ for f in *.deb; do dpkg -x "$f" "$R/mingw"; done
 M="$R/mingw/usr/bin"
 for t in gcc g++ c++ cpp gcc-ar gcc-nm gcc-ranlib; do ln -sf "$M/x86_64-w64-mingw32-$t-posix" "$R/mingw-bin/x86_64-w64-mingw32-$t"; done
 for t in ar as dlltool ld nm objcopy objdump ranlib strip windres; do [ -e "$M/x86_64-w64-mingw32-$t" ] && ln -sf "$M/x86_64-w64-mingw32-$t" "$R/mingw-bin/"; done
+apt-get download nsis nsis-common && for f in nsis*.deb; do dpkg -x "$f" "$R/nsis"; done
 rustup target add x86_64-pc-windows-gnu
 echo "Done. Run: source scripts/dev-env.sh"

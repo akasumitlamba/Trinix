@@ -1,6 +1,6 @@
 # Trinix Ultra on Windows
 
-Run `Trinix Ultra.exe` (portable; no installer or extra DLLs needed). Windows 10/11 x64.
+Install with `TrinixUltra-<version>-Windows-Setup.exe` (per-user, no admin; adds Start-menu and desktop shortcuts, starts with Windows, uninstall from Settings → Apps), or run `Trinix Ultra.exe` from the portable zip. Windows 10/11 x64.
 
 - **Firewall:** on first start, allow *Private networks* when Windows asks (TCP 38400, UDP 38401).
 - **Keyboard & mouse sharing:** works through low-level hooks; push the mouse off a shared edge. Elevated windows (Task Manager, UAC prompts) can't be controlled by a normal app.

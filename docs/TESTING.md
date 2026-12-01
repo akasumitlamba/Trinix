@@ -1,4 +1,4 @@
-# Test status (30 Nov 2026)
+# Test status (1 Dec 2026)
 
 Hardware: Linux PC (Ubuntu 26.04, KDE Plasma 6.6 Wayland, 1920×1200 @ 115 %) + TCL 9080G tablet (Android 10, 1920×1200) on the same Wi-Fi.
 
@@ -20,8 +20,19 @@ Hardware: Linux PC (Ubuntu 26.04, KDE Plasma 6.6 Wayland, 1920×1200 @ 115 %) + 
 | PC sound → tablet (Speaker) | ✔ stream starts; raw-PCM fix applied after the run |
 | Tablet mic → PC "Trinix Ultra Microphone" | ✔ test tone measured through the virtual mic |
 | New UI (tiles, icons) on both devices | ✔ screenshots |
+| Feature switches with disabled reasons, connection switch in device lists (PC + tablet) | ✔ screenshots |
+| Connection switch off → disconnects and refuses reconnects; on → reconnects in seconds | ✔ |
+| Reconnect after app restart with no clicks | ✔ |
+| Tablet views/mirrors PC without a prompt on the PC (paired = trusted) | ✔ |
+| PC sound → tablet (Be its speaker): audio level measured arriving and playing | ✔ |
+| Capturing PC sound while the PC speakers are muted | ✔ |
+| Pairing dialogs with digit boxes (PC + tablet) | ✔ screenshots |
+| Windows installer + exe with embedded icon | built (not run on Windows) |
 
 ## Not yet verified
+- Teams/OBS listing "Trinix Ultra Microphone" (device creation verified; apps not tried).
+- Native multi-touch on KDE from the tablet (needs the one-time KDE remote-desktop approval).
+- Cursor-teleport fix and overlap fix with a real mouse (covered by unit tests).
 - Windows build runs (cross-compiled, statically linked; not run on a Windows PC yet).
 - Files tablet → PC through the Android share sheet (same code path as the verified direction).
 - Touch control of the PC from the tablet in Mirror/Second screen (implemented; video verified, touch not exercised).

@@ -11,16 +11,19 @@ See [docs/DESIGN.md](docs/DESIGN.md) for how the two apps were merged.
 
 ## What you can do
 
-Pick a device, then pick how to use it:
+Pick a device and switch on what you want. Features are independent switches, so several can run at once. A switch that conflicts with one already on is greyed out and tells you why.
 
-| Mode | What happens |
+| Switch | What happens |
 |---|---|
-| **Side by side** | Push your PC's mouse across the shared screen edge to use the other device. Typing goes with it, and the clipboard follows. Ctrl+Alt+Backspace brings the mouse home. |
-| **Second screen** | A tablet (or another PC) becomes an extra monitor of your PC, through a KDE/GNOME virtual monitor. Touch it to control. |
+| **Side by side** | Push your PC's mouse across the shared screen edge to use the other device. Typing goes with it and the clipboard follows. Ctrl+Alt+Backspace brings the mouse home. |
+| **Second screen** | A tablet (or another PC) becomes an extra monitor of your PC (KDE/GNOME virtual monitor). Multi-touch controls it. |
 | **Remote view** | See and control another device's screen in a window, with its sound. |
 | **Cast my screen / Mirror** | Show your PC's screen on the tablet. Touch controls the PC. |
-| **Wireless mic** | The tablet's microphone becomes a microphone on your PC ("Trinix Ultra Microphone"). |
-| **Speaker** | Your PC's sound plays on the tablet. |
+| **Wireless mic** | The tablet's microphone becomes "Trinix Ultra Microphone" on the PC, available in Teams, OBS and browsers. |
+| **Speaker / Its sound here** | Play the PC's sound on the device (PC speakers go quiet), or the device's sound on the PC. |
+| **My mic there** (PC ↔ PC) / **Send my sound** (tablet → PC) | The remaining sound directions. |
+
+Each device also has a **connection switch** in the device list, to disconnect it until you switch it back on. Everything you switch on is remembered and restored when the device reconnects.
 
 Files: **Send files…** on the PC, or **Share → Trinix Ultra** on Android. Received files go to `Downloads/Trinix Ultra`.
 
@@ -43,10 +46,10 @@ Test status: [docs/TESTING.md](docs/TESTING.md).
 ## Install
 
 - **Linux:** `sudo apt install ./trinix-ultra_1.0.0_amd64.deb`, then start *Trinix Ultra* from the menu.
-- **Windows:** unzip `TrinixUltra-1.0.0-Windows-Portable.zip` and run `Trinix Ultra.exe` (see [docs/WINDOWS.md](docs/WINDOWS.md)).
+- **Windows:** run `TrinixUltra-1.0.0-Windows-Setup.exe` (no admin needed), or use the portable zip (see [docs/WINDOWS.md](docs/WINDOWS.md)).
 - **Android:** install `TrinixUltra-1.0.0-Android.apk`, open it and tap **Finish setup**.
 
-Then on the PC choose **Add device → Show pairing code**, and on the tablet **Add device → Scan QR code** (or type the 6-digit code). Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+Then on the PC choose **Add device** (it shows a code and a QR code), and on the tablet **Add device → Scan QR code**, or type the 6 digits. Pairing is the only confirmation: afterwards paired devices connect by themselves (both apps start with the system). Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ## Build from source
 
