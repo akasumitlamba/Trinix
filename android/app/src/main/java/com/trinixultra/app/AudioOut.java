@@ -36,6 +36,7 @@ final class AudioOut {
     }
 
     private static final Map<String, Player> players = new ConcurrentHashMap<>();
+    private static long lastLog;
 
     static void play(String peer, byte[] ev, int off) {
         if (ev.length - off < 6) return;
@@ -53,6 +54,13 @@ final class AudioOut {
         }
         byte[] pcm = new byte[ev.length - off - 6];
         System.arraycopy(ev, off + 6, pcm, 0, pcm.length);
+        long now = System.currentTimeMillis();
+        if (now - lastLog > 3000) {
+            lastLog = now;
+            int peak = 0;
+            for (int i = 0; i + 1 < pcm.length; i += 2) peak = Math.max(peak, Math.abs((short) ((pcm[i] & 255) | (pcm[i + 1] << 8))));
+            android.util.Log.i("TrinixUltra", "audio: level " + peak + " queue " + p.q.size() + " state " + p.track.getPlayState());
+        }
         if (!p.q.offer(pcm)) { p.q.poll(); p.q.offer(pcm); }
     }
 

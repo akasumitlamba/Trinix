@@ -272,6 +272,28 @@ pub extern "system" fn Java_com_trinixultra_app_Core_nativeSetRole(mut env: JNIE
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_trinixultra_app_Core_nativeSetPaused(mut env: JNIEnv, _: JClass, id: JString, paused: jboolean) {
+    let id = jstr(&mut env, &id);
+    if let Some(c) = core() {
+        c.node.set_paused(&id, paused != 0);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_trinixultra_app_Core_nativeSetEdge(mut env: JNIEnv, _: JClass, id: JString, on: jboolean) {
+    let id = jstr(&mut env, &id);
+    if let Some(c) = core() {
+        c.node.update_desk(|d| match d.card_mut(&id) {
+            Some(card) if card.edge != (on != 0) => {
+                card.edge = on != 0;
+                true
+            }
+            _ => false,
+        });
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_trinixultra_app_Core_nativeSetName(mut env: JNIEnv, _: JClass, name: JString) {
     let name = jstr(&mut env, &name);
     if let Some(c) = core() {

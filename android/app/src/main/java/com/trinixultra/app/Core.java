@@ -30,6 +30,8 @@ public final class Core {
     static native void nativeSnap(String id);
     static native void nativeSetRole(String id, String role, String host);
     static native void nativeSetName(String name);
+    static native void nativeSetPaused(String id, boolean paused);
+    static native void nativeSetEdge(String id, boolean on);
     static native void nativeSetScreen(int w, int h, float density);
     static native String nativeLocalIp();
     static native boolean nativeConnected(String id);

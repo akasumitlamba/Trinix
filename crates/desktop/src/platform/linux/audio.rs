@@ -21,6 +21,8 @@ pub const CHANNELS: u8 = 2;
 pub struct AudioCapture {
     child: Child,
     stop: Arc<AtomicBool>,
+    /// Local speakers were muted for this capture (restored on drop).
+    unmute: bool,
 }
 
 impl AudioCapture {
@@ -46,12 +48,23 @@ impl AudioCapture {
                 }
             }
         })?;
-        Ok(Self { child, stop })
+        // The other device is the speaker now: mute this PC's speakers (capture is unaffected).
+        let mut unmute = false;
+        if source == AudioSource::System {
+            let muted = Command::new("pactl").args(["get-sink-mute", "@DEFAULT_SINK@"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("yes")).unwrap_or(true);
+            if !muted && Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "1"]).status().is_ok_and(|s| s.success()) {
+                unmute = true;
+            }
+        }
+        Ok(Self { child, stop, unmute })
     }
 }
 
 impl Drop for AudioCapture {
     fn drop(&mut self) {
+        if self.unmute {
+            let _ = Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "0"]).status();
+        }
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -63,6 +76,7 @@ pub struct AudioPlayer {
     child: Child,
     stdin: Option<ChildStdin>,
     modules: Vec<u32>,
+    previous_default: Option<String>,
     rate: u32,
     channels: u8,
 }
@@ -72,16 +86,20 @@ pub const VIRTUAL_MIC: &str = "TrinixUltraMic";
 impl AudioPlayer {
     pub fn start(virtual_mic: bool, rate: u32, channels: u8) -> Result<Self> {
         let mut modules = vec![];
+        let mut previous_default = None;
         let mut cmd = Command::new("pw-play");
         cmd.args(["--raw", "--rate", &rate.to_string(), "--channels", &channels.to_string(), "--format", "s16", "--latency", "40ms"]);
         if virtual_mic {
             modules = create_virtual_mic()?;
             cmd.args(["--target", VIRTUAL_SINK]);
+            // Make it the default microphone while in use (apps on "Default" follow), like Velixa did.
+            previous_default = Command::new("pactl").arg("get-default-source").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty() && s != VIRTUAL_MIC);
+            let _ = Command::new("pactl").args(["set-default-source", VIRTUAL_MIC]).status();
         }
         cmd.arg("-");
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().context("pw-play is not available")?;
         let stdin = child.stdin.take();
-        Ok(Self { child, stdin, modules, rate, channels })
+        Ok(Self { child, stdin, modules, previous_default, rate, channels })
     }
     pub fn matches(&self, rate: u32, channels: u8) -> bool {
         self.rate == rate && self.channels == channels
@@ -96,6 +114,9 @@ impl Drop for AudioPlayer {
         self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(prev) = &self.previous_default {
+            let _ = Command::new("pactl").args(["set-default-source", prev]).status();
+        }
         for m in self.modules.iter().rev() {
             let _ = Command::new("pactl").args(["unload-module", &m.to_string()]).status();
         }

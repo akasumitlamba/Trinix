@@ -127,6 +127,7 @@ pub struct Engine {
     tx: mpsc::Sender<Msg>,
     desktop: Arc<platform::Desktop>,
     downloads: PathBuf,
+    data_dir: PathBuf,
     inner: Mutex<Inner>,
 }
 
@@ -158,6 +159,7 @@ impl Engine {
             tx: tx.clone(),
             desktop: platform::Desktop::new(data_dir),
             downloads,
+            data_dir: data_dir.to_path_buf(),
             inner: Mutex::new(Inner::default()),
         });
         let t = tx.clone();
@@ -253,7 +255,7 @@ impl Engine {
                 self.apply_roles();
                 self.refresh_edges();
             }
-            Event::Connected(_) => {}
+            Event::Connected(peer) => self.restore_routes(&peer),
             Event::Disconnected(peer) => self.peer_gone(&peer),
             Event::PairResult { ok, message, .. } => {
                 self.state.lock().pair_result = Some((ok, message.clone()));
@@ -751,6 +753,17 @@ impl Engine {
         }
     }
 
+    /// Side by side (keyboard/mouse across the edge) on or off for a device.
+    pub fn set_edge(&self, peer: &str, on: bool) {
+        self.node.update_desk(|d| match d.card_mut(peer) {
+            Some(c) if c.edge != on => {
+                c.edge = on;
+                true
+            }
+            _ => false,
+        });
+    }
+
     /// Change a device's role on the shared desk.
     pub fn set_role(&self, peer: &str, role: Role, host: &str) {
         self.node.update_desk(|d| match d.card_mut(peer) {
@@ -1163,6 +1176,47 @@ impl Engine {
 
     // ------------------------------------------------------------------ audio routes
 
+    fn routes_path(&self) -> PathBuf {
+        self.data_dir.join("routes.json")
+    }
+
+    /// Remember which sound routes are switched on, per device (restored on reconnect).
+    fn save_routes(&self) {
+        let s = self.state.lock();
+        let mut list: Vec<(String, String)> = vec![];
+        for (p, src) in &s.wanted {
+            list.push((p.clone(), format!("in:{}", if *src == AudioSource::Mic { "mic" } else { "system" })));
+        }
+        for (src, p) in &s.sending {
+            list.push((p.clone(), format!("out:{}", if *src == AudioSource::Mic { "mic" } else { "system" })));
+        }
+        drop(s);
+        // Keep the saved routes of devices that are offline right now.
+        if let Ok(old) = std::fs::read(self.routes_path()).map(|b| serde_json::from_slice::<Vec<(String, String)>>(&b).unwrap_or_default()) {
+            for (p, r) in old {
+                if !self.node.is_connected(&p) && !list.iter().any(|(q, x)| q == &p && x == &r) {
+                    list.push((p, r));
+                }
+            }
+        }
+        if let Ok(b) = serde_json::to_vec(&list) {
+            let _ = std::fs::write(self.routes_path(), b);
+        }
+    }
+
+    fn restore_routes(self: &Arc<Self>, peer: &str) {
+        let Ok(b) = std::fs::read(self.routes_path()) else { return };
+        let Ok(list) = serde_json::from_slice::<Vec<(String, String)>>(&b) else { return };
+        for (p, route) in list.into_iter().filter(|(p, _)| p == peer) {
+            let src = if route.ends_with("mic") { AudioSource::Mic } else { AudioSource::System };
+            if route.starts_with("in:") {
+                self.request_audio(&p, src, true);
+            } else {
+                self.send_audio(&p, src, true);
+            }
+        }
+    }
+
     /// Ask `peer` to send us its system sound or microphone.
     pub fn request_audio(&self, peer: &str, source: AudioSource, on: bool) {
         {
@@ -1181,8 +1235,23 @@ impl Engine {
         }
         if !on {
             self.inner.lock().players.remove(&(peer.to_string(), source));
+        } else if source == AudioSource::Mic {
+            // Create the virtual microphone right away so apps (Teams, OBS, browsers)
+            // list it even before the first audio arrives. Android sends 48 kHz mono.
+            let key = (peer.to_string(), source);
+            if !self.inner.lock().players.contains_key(&key) {
+                match audio::AudioPlayer::start(true, 48_000, 1) {
+                    Ok(p) => {
+                        self.inner.lock().players.insert(key.clone(), p);
+                        self.state.lock().playing.insert(key);
+                        self.toast(format!("\"Trinix Ultra Microphone\" is ready: choose it in Teams, OBS or your browser ({} is the source)", self.name_of(peer)));
+                    }
+                    Err(err) => self.toast(format!("Microphone: {err:#}")),
+                }
+            }
         }
         self.node.send_ctrl(peer, &Ctrl::AudioRequest { source, on });
+        self.save_routes();
     }
 
     /// Push our own sound / mic to `peer`.
@@ -1197,6 +1266,7 @@ impl Engine {
             self.stop_sending_audio(source, peer);
             self.node.send_ctrl(peer, &Ctrl::AudioState { source, on: false, error: String::new() });
         }
+        self.save_routes();
     }
 
     fn start_sending_audio(self: &Arc<Self>, source: AudioSource, peer: &str) {
@@ -1260,9 +1330,7 @@ impl Engine {
                     inner.players.insert(key.clone(), p);
                     drop(inner);
                     self.state.lock().playing.insert(key.clone());
-                    if as_mic {
-                        self.toast(format!("{}'s microphone is now available as \"Trinix Ultra Microphone\"", self.name_of(peer)));
-                    }
+
                     inner = self.inner.lock();
                 }
                 Err(err) => {

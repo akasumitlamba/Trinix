@@ -79,6 +79,9 @@ pub struct PeerStatus {
     pub addr: String,
     pub perms: Permissions,
     pub info: Option<RemoteInfo>,
+    /// Connection switched off by the user on this device.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -164,7 +167,16 @@ impl Node {
     pub fn start(cfg: NodeConfig) -> Result<(Node, mpsc::Receiver<Event>)> {
         let identity = Identity::load_or_create(&cfg.data_dir)?;
         let trust = TrustStore::load(&cfg.data_dir);
-        let desk = std::fs::read(cfg.data_dir.join("desk.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut desk: Desk = std::fs::read(cfg.data_dir.join("desk.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let migrated = desk.v < 2;
+        if desk.v < 2 {
+            // One-time: older builds switched Side by side on for every screen.
+            for c in &mut desk.cards {
+                c.edge = false;
+            }
+            desk.v = 2;
+            desk.rev += 1;
+        }
         let (tx, rx) = mpsc::channel();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(3).thread_name("txu-net").enable_all().build()?;
         let handle = rt.handle().clone();
@@ -194,6 +206,9 @@ impl Node {
             udp: Mutex::new(None),
         });
         let node = Node(inner);
+        if migrated {
+            node.persist_desk(&node.desk());
+        }
         {
             let (w, h) = node.local_card_size();
             let me = node.id();
@@ -310,6 +325,7 @@ impl Node {
                 addr: p.addr.clone(),
                 perms: p.perms.clone(),
                 info: s.infos.get(&p.id).cloned(),
+                paused: p.paused,
             })
             .collect()
     }
@@ -332,6 +348,23 @@ impl Node {
         }
         self.emit_peers();
     }
+    /// Temporarily switch the connection with a paired device off (or back on).
+    pub fn set_paused(&self, id: &str, paused: bool) {
+        let conn = {
+            let mut s = self.0.state.lock().unwrap();
+            if let Some(p) = s.trust.peers.get_mut(id) {
+                p.paused = paused;
+            }
+            s.trust.save();
+            if paused { s.conns.remove(id) } else { None }
+        };
+        if let Some(c) = conn {
+            c.outbox.close();
+            let _ = self.0.events.send(Event::Disconnected(id.to_string()));
+        }
+        self.emit_peers();
+    }
+
     pub fn forget(&self, id: &str) {
         let conn = {
             let mut s = self.0.state.lock().unwrap();
@@ -368,7 +401,9 @@ impl Node {
     pub fn update_desk(&self, f: impl FnOnce(&mut Desk) -> bool) {
         let desk = {
             let mut s = self.0.state.lock().unwrap();
-            if !f(&mut s.desk) {
+            let changed = f(&mut s.desk);
+            let separated = s.desk.resolve_overlaps();
+            if !changed && !separated {
                 return;
             }
             let me = self.0.id.id.clone();
@@ -393,6 +428,13 @@ impl Node {
                 // Never drop ourselves or devices we still trust from the layout.
                 let me = self.0.id.id.clone();
                 desk.cards.retain(|c| c.id == me || s.trust.peers.contains_key(&c.id) || c.id == from);
+                if desk.v < 2 {
+                    // A peer still on an old layout: keep Side by side opt-in.
+                    for c in &mut desk.cards {
+                        c.edge = false;
+                    }
+                    desk.v = 2;
+                }
                 s.desk = desk.clone();
                 true
             }
@@ -491,6 +533,10 @@ impl Node {
         let name = clean_name(&name);
         match mode.as_str() {
             "resume" => {
+                if self.0.state.lock().unwrap().trust.peers.get(&id).is_some_and(|p| p.paused) {
+                    write_hs(&mut tls, &reject("The connection is switched off on the other device")).await?;
+                    bail!("paused {}", &id[..8]);
+                }
                 if !self.0.state.lock().unwrap().trust.peers.contains_key(&id) {
                     write_hs(&mut tls, &reject("This device is not paired. Pair again.")).await?;
                     bail!("unknown device {}", &id[..8]);
@@ -594,7 +640,7 @@ impl Node {
 
     fn trust(&self, id: &str, name: &str, kind: DeviceKind, addr: &str) {
         let mut s = self.0.state.lock().unwrap();
-        let entry = s.trust.peers.entry(id.to_string()).or_insert_with(|| TrustedPeer { id: id.to_string(), name: name.to_string(), kind, addr: addr.to_string(), perms: Permissions::default(), v: 1 });
+        let entry = s.trust.peers.entry(id.to_string()).or_insert_with(|| TrustedPeer { id: id.to_string(), name: name.to_string(), kind, addr: addr.to_string(), perms: Permissions::default(), paused: false, v: 1 });
         entry.name = name.to_string();
         entry.kind = kind;
         if !addr.is_empty() {
@@ -706,7 +752,7 @@ impl Node {
                 s.trust
                     .peers
                     .values()
-                    .filter(|p| !s.conns.contains_key(&p.id) && !s.dialing.contains(&p.id))
+                    .filter(|p| !p.paused && !s.conns.contains_key(&p.id) && !s.dialing.contains(&p.id))
                     .filter_map(|p| {
                         let seen = s.nearby.get(&p.id).filter(|n| n.at.elapsed() < Duration::from_secs(15)).map(|n| n.dev.addr.clone());
                         seen.or_else(|| (!p.addr.is_empty()).then(|| p.addr.clone())).map(|a| (p.id.clone(), a))

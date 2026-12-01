@@ -9,6 +9,7 @@ import android.view.View;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.Drawable;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -79,6 +80,8 @@ final class Ui {
         b.setBackground(d);
         b.setPadding(dp(c, 14), dp(c, 10), dp(c, 14), dp(c, 10));
         b.setOnClickListener(l);
+        b.setMinWidth(dp(c, 160));
+        b.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         return b;
     }
 
@@ -112,40 +115,65 @@ final class Ui {
         return p;
     }
 
+    /** Content-sized (not full width), with a top margin. */
+    static LinearLayout.LayoutParams wrap(Context c, int marginDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.setMargins(0, dp(c, marginDp), 0, 0);
+        return p;
+    }
+
     static LinearLayout.LayoutParams weight(Context c) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
         p.setMargins(dp(c, 4), dp(c, 4), dp(c, 4), dp(c, 4));
         return p;
     }
 
-    /** Big mode tile: icon + title + one-line description, gold outline when on. */
-    static View tile(Context c, int icon, String title, String desc, boolean on, boolean enabled, View.OnClickListener l) {
+    /** Small on/off switch (drawn, not interactive by itself). */
+    static View switchView(Context c, boolean on, boolean enabled) {
+        FrameLayout f = new FrameLayout(c);
+        GradientDrawable track = new GradientDrawable();
+        track.setColor(on ? (enabled ? Color.rgb(230, 230, 230) : Color.rgb(90, 90, 90)) : Color.rgb(60, 60, 60));
+        track.setCornerRadius(dp(c, 13));
+        f.setBackground(track);
+        View knob = new View(c);
+        GradientDrawable k = new GradientDrawable();
+        k.setShape(GradientDrawable.OVAL);
+        k.setColor(on ? Color.rgb(25, 25, 25) : Color.rgb(170, 170, 170));
+        knob.setBackground(k);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(c, 20), dp(c, 20), Gravity.CENTER_VERTICAL | (on ? Gravity.END : Gravity.START));
+        lp.setMargins(dp(c, 3), 0, dp(c, 3), 0);
+        f.addView(knob, lp);
+        f.setLayoutParams(new LinearLayout.LayoutParams(dp(c, 46), dp(c, 26)));
+        return f;
+    }
+
+    /** Feature tile with an on/off switch. When unavailable it is dimmed and shows why. */
+    static View tile(Context c, int icon, String title, String desc, boolean on, String unavailable, View.OnClickListener l) {
+        boolean enabled = unavailable == null;
         LinearLayout t = column(c);
         GradientDrawable d = new GradientDrawable();
         d.setColor(on ? CARD : TILE); d.setCornerRadius(dp(c, 14));
-        if (on) d.setStroke(dp(c, 2), GOLD);
+        d.setStroke(dp(c, 1), on ? 0x46FFFFFF : 0x14FFFFFF);
         t.setBackground(d);
         int p = dp(c, 14);
         t.setPadding(p, p, p, p);
         LinearLayout top = row(c);
-        top.addView(image(c, icon, on ? GOLD : Color.WHITE, 30));
+        top.addView(image(c, icon, enabled ? Color.WHITE : MUTED, 30));
         top.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
-        if (on) {
-            TextView pill = text(c, "ON", 11.5f, Color.rgb(20, 20, 20));
-            pill.setTypeface(Typeface.DEFAULT_BOLD);
-            GradientDrawable pd = new GradientDrawable(); pd.setColor(GOLD); pd.setCornerRadius(dp(c, 10));
-            pill.setBackground(pd); pill.setPadding(dp(c, 10), dp(c, 2), dp(c, 10), dp(c, 2));
-            top.addView(pill);
-        }
+        top.addView(switchView(c, on, enabled));
         t.addView(top);
-        TextView h = text(c, title, 17, Color.WHITE); h.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView h = text(c, title, 17, enabled ? Color.WHITE : MUTED); h.setTypeface(Typeface.DEFAULT_BOLD);
         h.setPadding(0, dp(c, 10), 0, dp(c, 2));
         t.addView(h);
-        t.addView(text(c, desc, 12.5f, MUTED));
-        t.setAlpha(enabled ? 1f : 0.45f);
+        t.addView(text(c, enabled ? desc : unavailable, 12.5f, enabled ? MUTED : Color.rgb(200, 150, 90)));
         t.setClickable(enabled);
         if (enabled) t.setOnClickListener(l);
         return t;
+    }
+
+    /** Old signature kept for callers: available unless disabled. */
+    static View tile(Context c, int icon, String title, String desc, boolean on, boolean enabled, View.OnClickListener l) {
+        return tile(c, icon, title, desc, on, enabled ? null : "Not available right now", l);
     }
 
     /** Two tiles per row. */

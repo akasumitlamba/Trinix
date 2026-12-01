@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,12 +32,17 @@ public final class DeviceActivity extends Activity {
         setContentView(s);
     }
 
-    @Override protected void onResume() { super.onResume(); Hub.get().listeners.add(refresh); build(); }
+    @Override protected void onResume() { super.onResume(); Hub.get().listeners.add(refresh); lastSig = ""; build(); }
     @Override protected void onPause() { Hub.get().listeners.remove(refresh); super.onPause(); }
+
+    String lastSig = "";
 
     void build() {
         JSONObject p = Hub.get().peer(peer);
         if (p == null) { finish(); return; }
+        String sig = p.toString() + Hub.get().card(Core.id) + Hub.get().card(peer) + MicService.sendingTo(peer) + AudioOut.playing(peer, 0) + Hub.get().wanted + ViewerActivity.viewing(peer) + ShareService.isViewer(peer) + ShareService.audioPeers.contains(peer);
+        if (sig.equals(lastSig)) return;
+        lastSig = sig;
         col.removeAllViews();
         boolean on = p.optBoolean("online");
         String kind = p.optString("kind");
@@ -46,28 +52,52 @@ public final class DeviceActivity extends Activity {
         boolean hostIsPeer = card != null && peer.equals(card.optString("host"));
         JSONObject caps = Hub.get().caps(peer);
 
-        LinearLayout head = Ui.iconText(this, Ui.deviceIcon(kind), p.optString("name"), 22, android.graphics.Color.WHITE);
+        boolean paused = p.optBoolean("paused");
+        LinearLayout head = Ui.row(this);
+        head.addView(Ui.iconText(this, Ui.deviceIcon(kind), p.optString("name"), 22, android.graphics.Color.WHITE), new LinearLayout.LayoutParams(0, -2, 1));
         col.addView(head);
-        col.addView(Ui.text(this, (on ? "online" : "offline") + " · " + peer.substring(0, 8), 13, on ? Ui.GREEN : Ui.MUTED));
-
-        col.addView(Ui.text(this, on ? "Choose how to use it" : "Offline · open Trinix Ultra on it, same Wi-Fi", 14, Ui.MUTED));
+        col.addView(Ui.text(this, paused ? "Connection switched off" : on ? "Connected · switch on what you want to use" : "Offline · open Trinix Ultra on it, same Wi-Fi", 14, on && !paused ? Ui.GREEN : Ui.MUTED));
+        boolean live = on && !paused;
+        String off = paused ? "Connection is switched off" : "Device is offline";
+        JSONObject peerCard = Hub.get().card(peer);
         boolean micOn = MicService.sendingTo(peer);
         boolean speaker = AudioOut.playing(peer, 0) || Hub.get().wanted.contains(peer + "|system");
-        boolean side = "own".equals(myRole) && !ViewerActivity.viewing(peer);
-        android.view.View t1 = Ui.tile(this, R.drawable.ic_swap, "Side by side", "Your PC's mouse crosses onto this tablet at the shared edge. Clipboard follows.", side, on, v -> {
-            Hub.get().setRole(Core.id, "own", "");
-            toast("Move " + p.optString("name") + "'s mouse across the edge (see Arrange) to use this tablet");
-        });
-        android.view.View t2 = Ui.tile(this, R.drawable.ic_second_screen, "Second screen", "This tablet becomes an extra monitor of the PC. Touch to control.", "second_screen".equals(myRole) && hostIsPeer, on && pc, v -> Hub.get().setRole(Core.id, "second_screen".equals(myRole) && hostIsPeer ? "own" : "second_screen", peer));
-        android.view.View t3 = Ui.tile(this, R.drawable.ic_monitor, "Remote view", "See and control its screen here, with its sound.", ViewerActivity.viewing(peer) && !hostIsPeer, on && caps.optBoolean("screen"), v -> startActivity(new Intent(this, ViewerActivity.class).putExtra("peer", peer)));
-        android.view.View t4 = Ui.tile(this, R.drawable.ic_cast, "Mirror its screen", "Show the PC's screen full-screen here. Touch to control.", "mirror".equals(myRole) && hostIsPeer, on && pc, v -> Hub.get().setRole(Core.id, "mirror".equals(myRole) && hostIsPeer ? "own" : "mirror", peer));
-        android.view.View t5 = Ui.tile(this, R.drawable.ic_mic, "Wireless mic", "The PC uses this tablet's microphone.", micOn, on, v -> {
+        boolean secondOn = "second_screen".equals(myRole) && hostIsPeer;
+        boolean mirrorOn = "mirror".equals(myRole) && hostIsPeer;
+        boolean viewOn = ViewerActivity.viewing(peer) && !hostIsPeer;
+        boolean side = "own".equals(myRole) && (card != null && card.optBoolean("edge", false));
+        View t1 = Ui.tile(this, R.drawable.ic_swap, "Side by side", "Your PC's mouse crosses onto this tablet at the shared edge. Clipboard follows.", side,
+                !live ? off : secondOn ? "Turn off Second screen first" : mirrorOn ? "Turn off Mirror first" : null, v -> {
+                    if (side) Core.nativeSetEdge(Core.id, false);
+                    else { Hub.get().setRole(Core.id, "own", ""); Core.nativeSetEdge(Core.id, true); }
+                });
+        View t2 = Ui.tile(this, R.drawable.ic_second_screen, "Second screen", "This tablet becomes an extra monitor of the PC. Touch to control.", secondOn,
+                !live ? off : !pc ? "Only a PC can extend onto this tablet" : mirrorOn ? "Turn off Mirror first" : null,
+                v -> Hub.get().setRole(Core.id, secondOn ? "own" : "second_screen", secondOn ? "" : peer));
+        View t3 = Ui.tile(this, R.drawable.ic_monitor, "Remote view", "See and control its screen here, with its sound.", viewOn,
+                !live ? off : !caps.optBoolean("screen") ? "This device can't share its screen" : (secondOn || mirrorOn) ? "Already showing its screen" : null,
+                v -> { if (viewOn) ViewerActivity.close(peer); else startActivity(new Intent(this, ViewerActivity.class).putExtra("peer", peer)); });
+        View t4 = Ui.tile(this, R.drawable.ic_cast, "Mirror its screen", "Show the PC's screen full-screen here. Touch to control.", mirrorOn,
+                !live ? off : !pc ? "Only a PC can be mirrored here" : secondOn ? "Turn off Second screen first" : null,
+                v -> Hub.get().setRole(Core.id, mirrorOn ? "own" : "mirror", mirrorOn ? "" : peer));
+        View t5 = Ui.tile(this, R.drawable.ic_mic, "Wireless mic", "The PC uses this tablet's microphone.", micOn, !live ? off : null, v -> {
             if (micOn) { MicService.removePeer(peer); Proto.ctrl(peer, Proto.o("t", "audio_state", "source", "mic", "on", false)); }
             else MicService.addPeer(this, peer);
+            Hub.get().rememberRoute(peer, "mic", !micOn);
+            lastSig = "";
             build();
         });
-        android.view.View t6 = Ui.tile(this, R.drawable.ic_speaker, "Be its speaker", "Play the PC's sound on this tablet.", speaker, on && caps.optJSONArray("audio_out") != null, v -> Hub.get().requestAudio(peer, "system", !speaker));
-        col.addView(Ui.tiles(this, t1, t2, t3, t4, t5, t6), Ui.fill(this, 10));
+        View t6 = Ui.tile(this, R.drawable.ic_speaker, "Be its speaker", "Play the PC's sound on this tablet.", speaker,
+                !live ? off : caps.optJSONArray("audio_out") == null ? "This device can't send sound" : ShareService.audioPeers.contains(peer) ? "Turn off Send my sound first (it would echo)" : null, v -> { Hub.get().requestAudio(peer, "system", !speaker); Hub.get().rememberRoute(peer, "speaker", !speaker); });
+        boolean soundOut = ShareService.audioPeers.contains(peer);
+        View t7 = Ui.tile(this, R.drawable.ic_speaker_out, "Send my sound", "Play this tablet's sound on the PC. Android asks once to allow capture.", soundOut,
+                !live ? off : speaker ? "Turn off Be its speaker first (it would echo)" : null, v -> {
+                    if (soundOut) { ShareService.removeAudio(peer); Proto.ctrl(peer, Proto.o("t", "audio_state", "source", "system", "on", false)); }
+                    else ShareService.requestAudio(this, peer);
+                    Hub.get().rememberRoute(peer, "sound", !soundOut);
+                    lastSig = "";
+                });
+        col.addView(Ui.tiles(this, t1, t2, t3, t4, t5, t6, t7), Ui.fill(this, 10));
         if (ShareService.isViewer(peer)) {
             LinearLayout r = Ui.row(this);
             r.addView(Ui.iconText(this, R.drawable.ic_monitor, "It is viewing this screen", 14, Ui.CYAN), new LinearLayout.LayoutParams(0, -2, 1));

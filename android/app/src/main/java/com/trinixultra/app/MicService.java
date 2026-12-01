@@ -85,6 +85,6 @@ public final class MicService extends Service {
         run = false;
     }
 
-    @Override public void onDestroy() { run = false; instance = null; Hub.get().changed(); super.onDestroy(); }
+    @Override public void onDestroy() { stopForeground(STOP_FOREGROUND_REMOVE); run = false; instance = null; Hub.get().changed(); super.onDestroy(); }
     @Override public IBinder onBind(Intent i) { return null; }
 }

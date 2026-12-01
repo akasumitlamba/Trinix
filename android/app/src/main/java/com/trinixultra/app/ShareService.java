@@ -143,7 +143,7 @@ public final class ShareService extends Service {
         nm.createNotificationChannel(new NotificationChannel("share", "Screen sharing", NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, ShareService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this, "share").setSmallIcon(android.R.drawable.presence_video_online)
-                .setContentTitle("Sharing this screen").setContentText("Paired devices can see this tablet").setOngoing(true)
+                .setContentTitle("Sharing this screen").setContentText("Tap Stop to end sharing with every device").setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "Stop sharing", stop).build()).build();
         startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         if (intent == null) { stopSelf(); return START_NOT_STICKY; }
@@ -193,6 +193,7 @@ public final class ShareService extends Service {
     private void maybeStop() {
         if (viewers.isEmpty() && encoder != null) stopVideo();
         if (audioPeers.isEmpty()) audioRunning = false;
+        if (viewers.isEmpty() && audioPeers.isEmpty()) stopSelf(); // clears the notification
     }
 
     private void startVideo() throws Exception {
@@ -310,6 +311,7 @@ public final class ShareService extends Service {
 
     @Override public void onDestroy() {
         instance = null;
+        stopForeground(STOP_FOREGROUND_REMOVE);
         audioRunning = false;
         for (String p : viewers.keySet()) Proto.ctrl(p, Proto.o("t", "view_stop", "reason", "The tablet stopped sharing"));
         for (String p : audioPeers) Proto.ctrl(p, Proto.o("t", "audio_state", "source", "system", "on", false));

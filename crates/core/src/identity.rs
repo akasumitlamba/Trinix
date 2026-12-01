@@ -113,6 +113,9 @@ pub struct TrustedPeer {
     pub addr: String,
     #[serde(default)]
     pub perms: Permissions,
+    /// Connection switched off by the user (no dialing, incoming refused).
+    #[serde(default)]
+    pub paused: bool,
     /// Settings format version (1: viewing no longer asks by default).
     #[serde(default)]
     pub v: u8,

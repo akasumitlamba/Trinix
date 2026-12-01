@@ -33,6 +33,10 @@ pub struct Card {
     /// For SecondScreen / Mirror: the device whose screen is shown.
     #[serde(default)]
     pub host: String,
+    /// Side by side (keyboard/mouse across the edge) switched on for this device.
+    /// Off until the user switches it on.
+    #[serde(default)]
+    pub edge: bool,
 }
 
 impl Card {
@@ -49,6 +53,9 @@ pub struct Desk {
     pub rev: u64,
     pub author: String,
     pub cards: Vec<Card>,
+    /// Layout format version. 2: Side by side is opt-in (older layouts had it on everywhere).
+    #[serde(default)]
+    pub v: u32,
 }
 
 /// Where the pointer lands after crossing an edge.
@@ -87,7 +94,7 @@ impl Desk {
         }
         let x = self.cards.iter().map(|c| c.right()).fold(0.0, f32::max);
         let y = self.cards.first().map(|c| c.y + (c.h - h) / 2.0).unwrap_or(0.0);
-        self.cards.push(Card { id: id.to_string(), x, y, w, h, role: Role::Own, host: String::new() });
+        self.cards.push(Card { id: id.to_string(), x, y, w, h, role: Role::Own, host: String::new(), edge: false });
         true
     }
 
@@ -105,7 +112,7 @@ impl Desk {
         };
         self.cards
             .iter()
-            .filter(|c| c.id != from && c.role == Role::Own && online(&c.id))
+            .filter(|c| c.id != from && c.role == Role::Own && c.edge && online(&c.id))
             .filter_map(|c| {
                 let (touch, within, x, y) = match edge {
                     Edge::Left => ((c.right() - s.x).abs(), py >= c.y && py <= c.bottom(), 1.0, (py - c.y) / c.h),
@@ -124,7 +131,7 @@ impl Desk {
     pub fn shared_edges(&self, id: &str, online: &dyn Fn(&str) -> bool) -> Vec<(Edge, f32, f32, String)> {
         let Some(s) = self.card(id) else { return vec![] };
         let mut out = vec![];
-        for c in self.cards.iter().filter(|c| c.id != id && c.role == Role::Own && online(&c.id)) {
+        for c in self.cards.iter().filter(|c| c.id != id && c.role == Role::Own && c.edge && online(&c.id)) {
             let horizontal = |a: f32, b: f32| -> Option<(f32, f32)> {
                 let lo = c.y.max(s.y);
                 let hi = c.bottom().min(s.bottom());
@@ -151,22 +158,50 @@ impl Desk {
         out
     }
 
-    /// Snap a card being dragged so it touches the nearest neighbour edge.
+    /// Move any screen that overlaps another (e.g. after a size change) to the
+    /// nearest free spot touching a neighbour. Returns true if something moved.
+    pub fn resolve_overlaps(&mut self) -> bool {
+        let mut moved = false;
+        for i in 1..self.cards.len() {
+            let me = self.cards[i].clone();
+            let hit = self.cards[..i].iter().any(|o| me.x < o.right() - 0.5 && me.right() > o.x + 0.5 && me.y < o.bottom() - 0.5 && me.bottom() > o.y + 0.5);
+            if hit {
+                self.snap(&me.id);
+                moved |= self.cards[i].x != me.x || self.cards[i].y != me.y;
+            }
+        }
+        moved
+    }
+
+    /// Snap a dropped card flush against the nearest other screen, at the
+    /// closest position that overlaps nothing (screens never overlap and a
+    /// dropped screen always touches a neighbour).
     pub fn snap(&mut self, id: &str) {
         let Some(me) = self.card(id).cloned() else { return };
-        let mut best: Option<(f32, f32, f32)> = None; // (distance, x, y)
-        for c in self.cards.iter().filter(|c| c.id != id) {
-            let candidates = [
-                (c.right(), me.y),
-                (c.x - me.w, me.y),
-                (me.x, c.bottom()),
-                (me.x, c.y - me.h),
+        let others: Vec<Card> = self.cards.iter().filter(|c| c.id != id).cloned().collect();
+        if others.is_empty() {
+            return;
+        }
+        let min_touch = 0.2f32;
+        let mut best: Option<(f32, f32, f32)> = None;
+        for c in &others {
+            let ylo = c.y - me.h + me.h.min(c.h) * min_touch;
+            let yhi = c.bottom() - me.h.min(c.h) * min_touch;
+            let xlo = c.x - me.w + me.w.min(c.w) * min_touch;
+            let xhi = c.right() - me.w.min(c.w) * min_touch;
+            let cands = [
+                (c.right(), me.y.clamp(ylo, yhi)),
+                (c.x - me.w, me.y.clamp(ylo, yhi)),
+                (me.x.clamp(xlo, xhi), c.bottom()),
+                (me.x.clamp(xlo, xhi), c.y - me.h),
             ];
-            for (x, y) in candidates {
-                let d = (x - me.x).abs() + (y - me.y).abs();
-                // Only snap when overlapping along the other axis.
-                let overlaps = if (y - me.y).abs() < 0.01 { y < c.bottom() && y + me.h > c.y } else { x < c.right() && x + me.w > c.x };
-                if overlaps && d < 120.0 && best.is_none_or(|b| d < b.0) {
+            for (x, y) in cands {
+                let overlaps = others.iter().any(|o| x < o.right() - 0.5 && x + me.w > o.x + 0.5 && y < o.bottom() - 0.5 && y + me.h > o.y + 0.5);
+                if overlaps {
+                    continue;
+                }
+                let d = (x - me.x).powi(2) + (y - me.y).powi(2);
+                if best.is_none_or(|b| d < b.0) {
                     best = Some((d, x, y));
                 }
             }
@@ -185,8 +220,8 @@ mod tests {
     use super::*;
     fn desk() -> Desk {
         let mut d = Desk::default();
-        d.cards.push(Card { id: "pc".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, role: Role::Own, host: String::new() });
-        d.cards.push(Card { id: "tab".into(), x: 1920.0, y: 100.0, w: 600.0, h: 960.0, role: Role::Own, host: String::new() });
+        d.cards.push(Card { id: "pc".into(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, role: Role::Own, host: String::new(), edge: true });
+        d.cards.push(Card { id: "tab".into(), x: 1920.0, y: 100.0, w: 600.0, h: 960.0, role: Role::Own, host: String::new(), edge: true });
         d
     }
     #[test]
@@ -213,9 +248,28 @@ mod tests {
         assert!(d.cross("pc", Edge::Right, 0.5, &|_| true).is_none());
     }
     #[test]
+    fn snap_never_overlaps() {
+        let mut d = desk();
+        // Drop the tablet half on top of the PC: it must end up beside it, touching.
+        let t = d.card_mut("tab").unwrap();
+        t.x = 1500.0;
+        t.y = 300.0;
+        d.snap("tab");
+        let (pc, tab) = (d.card("pc").unwrap().clone(), d.card("tab").unwrap().clone());
+        let overlap = tab.x < pc.right() && tab.right() > pc.x && tab.y < pc.bottom() && tab.bottom() > pc.y;
+        assert!(!overlap, "{tab:?}");
+        assert!(!d.shared_edges("tab", &|_| true).is_empty(), "still touching");
+    }
+    #[test]
+    fn edge_switch_off_disables_crossing() {
+        let mut d = desk();
+        d.card_mut("tab").unwrap().edge = false;
+        assert!(d.cross("pc", Edge::Right, 0.5, &|_| true).is_none());
+    }
+    #[test]
     fn lww() {
-        let a = Desk { rev: 2, author: "a".into(), cards: vec![] };
-        let b = Desk { rev: 2, author: "b".into(), cards: vec![] };
+        let a = Desk { rev: 2, author: "a".into(), cards: vec![], v: 2 };
+        let b = Desk { rev: 2, author: "b".into(), cards: vec![], v: 2 };
         assert!(a.is_older_than(&b));
         assert!(!b.is_older_than(&a));
     }

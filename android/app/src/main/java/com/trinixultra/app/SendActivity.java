@@ -38,7 +38,7 @@ public final class SendActivity extends Activity {
                 else if (text != null) Proto.ctrl(id, Proto.o("t", "clip_text", "text", text));
                 Toast.makeText(this, uris.isEmpty() ? "Text sent to its clipboard" : "Sending…", Toast.LENGTH_SHORT).show();
                 finish();
-            }), Ui.fill(this, 8));
+            }), Ui.wrap(this, 8));
         }
         if (!any) col.addView(Ui.text(this, "No paired device is online. Open Trinix Ultra on your PC.", 14, Ui.MUTED));
         setContentView(col);

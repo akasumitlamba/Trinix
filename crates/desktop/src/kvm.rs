@@ -107,7 +107,7 @@ impl KvmSource {
                         Action::None
                     }
                     None => {
-                        let (x, y) = self.bounds.inside(edge.opposite(), (x - self.bounds.x) as f32 / self.bounds.w as f32, (y - self.bounds.y) as f32 / self.bounds.h as f32);
+                        let (x, y) = self.bounds.inside(edge, (x - self.bounds.x) as f32 / self.bounds.w as f32, (y - self.bounds.y) as f32 / self.bounds.h as f32);
                         Action::Release(x, y)
                     }
                 }

@@ -66,13 +66,27 @@ public final class MainActivity extends Activity {
         int[] s = Core.screen(this);
         if (Core.isStarted()) Core.nativeSetScreen(s[0], s[1], getResources().getDisplayMetrics().density);
         refresh();
+        lastSig = "";
         setup.postDelayed(refresh, 800); // settings changes land asynchronously
     }
 
     @Override protected void onPause() { Hub.get().listeners.remove(refresh); super.onPause(); }
 
+    String lastSig = "";
+
+    /** Everything this screen shows; rebuild only when it changes (rebuilding mid-tap loses the tap). */
+    String signature() {
+        StringBuilder b = new StringBuilder();
+        b.append(Hub.get().peers).append(Setup.missing(this)).append(ShareService.viewers.keySet()).append(MicService.peers).append(Hub.get().inputOwner);
+        for (Files.Transfer t : Files.transfers) b.append(t.id).append(t.result).append(t.size > 0 ? t.done * 100 / t.size : 0);
+        return b.toString();
+    }
+
     void refresh() {
         if (!Core.isStarted()) return;
+        String sig = signature();
+        if (sig.equals(lastSig)) return;
+        lastSig = sig;
         subtitle.setText(getSharedPreferences("txu", 0).getString("name", Core.defaultName()) + " · " + Core.nativeLocalIp());
 
         setup.removeAllViews();
@@ -83,7 +97,7 @@ public final class MainActivity extends Activity {
             StringBuilder what = new StringBuilder();
             for (String m : missing) what.append(what.length() == 0 ? "" : " · ").append(m.equals("control") ? "let your PC's mouse & keyboard work here" : m.equals("keyboard") ? "typing from your PC" : "microphone & sound");
             s.addView(Ui.text(this, what.toString(), 13, Ui.MUTED));
-            s.addView(Ui.button(this, "Finish setup (" + missing.size() + (missing.size() == 1 ? " step)" : " steps)"), true, v -> { Setup.next(this); setup.postDelayed(refresh, 600); }), Ui.fill(this, 8));
+            s.addView(Ui.button(this, "Finish setup (" + missing.size() + (missing.size() == 1 ? " step)" : " steps)"), true, v -> { Setup.next(this); setup.postDelayed(refresh, 600); }), Ui.wrap(this, 8));
             setup.addView(Ui.panel(this, s));
         }
 
@@ -124,9 +138,15 @@ public final class MainActivity extends Activity {
             JSONObject p = peers.optJSONObject(i);
             String id = p.optString("id");
             boolean on = p.optBoolean("online");
-            LinearLayout card = Ui.column(this);
-            card.addView(Ui.iconText(this, Ui.deviceIcon(p.optString("kind")), p.optString("name"), 18, android.graphics.Color.WHITE));
-            card.addView(Ui.text(this, on ? "online · tap to choose how to use it" : "offline", 13, on ? Ui.GREEN : Ui.MUTED));
+            boolean paused = p.optBoolean("paused");
+            LinearLayout card = Ui.row(this);
+            LinearLayout info = Ui.column(this);
+            info.addView(Ui.iconText(this, Ui.deviceIcon(p.optString("kind")), p.optString("name"), 18, android.graphics.Color.WHITE));
+            info.addView(Ui.text(this, paused ? "disconnected" : on ? "connected · tap to use it" : "offline", 13, on && !paused ? Ui.GREEN : Ui.MUTED));
+            card.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
+            android.view.View sw = Ui.switchView(this, !paused, true);
+            sw.setOnClickListener(v -> Core.nativeSetPaused(id, !paused));
+            card.addView(sw);
             android.view.View panel = Ui.panel(this, card);
             panel.setOnClickListener(v -> startActivity(new Intent(this, DeviceActivity.class).putExtra("peer", id)));
             devices.addView(panel, Ui.fill(this, 8));

@@ -43,7 +43,10 @@ pub struct App {
     pair_code: Option<String>,
     pair_qr: Option<TextureHandle>,
     pair_addr: String,
-    pair_input: String,
+    pair_digits: [String; 6],
+    pair_tab: u8,
+    pair_since: Option<Instant>,
+    pair_started: bool,
     settings_open: bool,
     name_edit: String,
     textures: HashMap<String, TextureHandle>,
@@ -73,7 +76,10 @@ impl App {
             pair_code: None,
             pair_qr: None,
             pair_addr: String::new(),
-            pair_input: String::new(),
+            pair_digits: Default::default(),
+            pair_tab: 0,
+            pair_since: None,
+            pair_started: false,
             settings_open: false,
             name_edit: name,
             textures: HashMap::new(),
@@ -477,13 +483,23 @@ impl App {
             for p in &peers {
                 let sel = self.selected.as_deref() == Some(&p.id);
                 let fill = if sel { CARD } else { TILE };
-                let resp = egui::Frame::new().fill(fill).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                let mut picked = false;
+                egui::Frame::new().fill(fill).corner_radius(10).inner_margin(10).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(format!("{} {}", kind_icon(p.kind), p.name)).size(15.0).color(Color32::WHITE));
-                    let status = if p.online { RichText::new("online").color(Color32::LIGHT_GREEN) } else { RichText::new("offline").color(MUTED) };
-                    ui.label(status.small());
+                    ui.horizontal(|ui| {
+                        let name = ui.add(egui::Label::new(RichText::new(format!("{} {}", kind_icon(p.kind), p.name)).size(15.0).color(Color32::WHITE)).sense(Sense::click()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut on = !p.paused;
+                            if toggle(ui, &mut on).on_hover_text(if on { "Disconnect (until you switch it back on)" } else { "Connect" }).changed() {
+                                self.engine.node.set_paused(&p.id, !on);
+                            }
+                        });
+                        picked |= name.clicked();
+                    });
+                    let status = if p.paused { RichText::new("disconnected").color(MUTED) } else if p.online { RichText::new("connected").color(Color32::LIGHT_GREEN) } else { RichText::new("offline").color(MUTED) };
+                    picked |= ui.add(egui::Label::new(status.small()).sense(Sense::click())).clicked();
                 });
-                if ui.interact(resp.response.rect, ui.id().with(("dev", &p.id)), Sense::click()).clicked() {
+                if picked {
                     self.selected = Some(p.id.clone());
                     self.page = Page::Devices;
                 }
@@ -536,25 +552,48 @@ impl App {
                 ui.add_space(18.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(format!("{} {}", kind_icon(p.kind), p.name)).size(24.0).strong());
-                    ui.label(RichText::new(if p.online { "Online · choose how to use it" } else { "Offline · open Trinix Ultra on it and keep it on the same Wi-Fi" }).color(if p.online { Color32::LIGHT_GREEN } else { MUTED }));
+                    let status = if p.paused {
+                        RichText::new("Connection switched off").color(MUTED)
+                    } else if p.online {
+                        RichText::new("Connected · switch on what you want to use").color(Color32::LIGHT_GREEN)
+                    } else {
+                        RichText::new("Offline · open Trinix Ultra on it, same Wi-Fi").color(MUTED)
+                    };
+                    ui.label(status);
                 });
             });
             ui.add_space(14.0);
             let w = ((ui.available_width() - 36.0 - 24.0) / 3.0).clamp(170.0, 320.0);
             let mut clicked: Option<u8> = None;
+            let live = p.online && !p.paused;
+            let edge_on = role == Role::Own && card.as_ref().is_some_and(|c| c.edge);
+            let second_on = role == Role::SecondScreen && host_is_me;
+            let cast_on = role == Role::Mirror && host_is_me;
+            let mic_on = playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic);
+            let speaker_on = sending.contains(&AudioSource::System);
+            let sound_in_on = wanted.contains(&AudioSource::System) || playing.contains(&AudioSource::System);
+            let mic_out_on = sending.contains(&AudioSource::Mic);
+            let is_pc = p.kind != DeviceKind::Android;
+            // (id, on, available, why-not, icon, title, description)
+            let off_reason = if p.paused { "Connection is switched off" } else { "Device is offline" };
+            let mut tiles: Vec<(u8, bool, Result<(), &str>, &str, &str, &str)> = vec![
+                (0, edge_on, if !live { Err(off_reason) } else if second_on { Err("Turn off Second screen first") } else if cast_on { Err("Turn off Cast my screen first") } else { Ok(()) }, ic::ARROWS_LEFT_RIGHT, "Side by side", if touching { "Push your mouse across the shared edge to use it. Clipboard follows." } else { "Turning it on places it beside this screen." }),
+                (1, second_on, if !live { Err(off_reason) } else if !(p.kind == DeviceKind::Android || caps.screen) { Err("Not supported by this device") } else if cast_on { Err("Turn off Cast my screen first") } else { Ok(()) }, ic::SPLIT_HORIZONTAL, "Second screen", "Extend this PC's desktop onto it. Touch it to control."),
+                (2, viewing, if !live { Err(off_reason) } else if !caps.screen { Err("This device can't share its screen") } else { Ok(()) }, ic::MONITOR_PLAY, "Remote view", "See and control its screen in a window here, with its sound."),
+                (3, cast_on, if !live { Err(off_reason) } else if second_on { Err("Turn off Second screen first") } else { Ok(()) }, ic::SCREENCAST, "Cast my screen", "Show this PC's screen on it. Touch it to control this PC."),
+                (4, mic_on, if !live { Err(off_reason) } else if !caps.audio_out.contains(&AudioSource::Mic) { Err("This device has no microphone to share") } else { Ok(()) }, ic::MICROPHONE, "Wireless mic", "Its microphone appears here as \"Trinix Ultra Microphone\" in every app."),
+                (5, speaker_on, if !live { Err(off_reason) } else if !caps.audio_play { Err("This device can't play sound") } else if sound_in_on { Err("Turn off Its sound here first (it would echo)") } else { Ok(()) }, ic::SPEAKER_HIGH, "Speaker", "Play this PC's sound on it (this PC's speakers go quiet)."),
+                (6, sound_in_on, if !live { Err(off_reason) } else if !caps.audio_out.contains(&AudioSource::System) { Err("This device can't send its sound") } else if speaker_on { Err("Turn off Speaker first (it would echo)") } else { Ok(()) }, ic::HEADPHONES, "Its sound here", "Play its sound on this PC's speakers."),
+            ];
+            if is_pc {
+                tiles.push((7, mic_out_on, if !live { Err(off_reason) } else { Ok(()) }, ic::MICROPHONE_STAGE, "My mic there", "This PC's microphone becomes a microphone on it."));
+            }
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
                 egui::Grid::new("tiles").num_columns(3).spacing([12.0, 12.0]).show(ui, |ui| {
-                    let tiles: [(u8, bool, bool, &str, &str, &str); 6] = [
-                        (0, role == Role::Own && touching, true, ic::ARROWS_LEFT_RIGHT, "Side by side", "Push your mouse across the screen edge to use it. Clipboard follows."),
-                        (1, role == Role::SecondScreen && host_is_me, p.kind == DeviceKind::Android || caps.screen, ic::SPLIT_HORIZONTAL, "Second screen", "Extend this PC's desktop onto it. Touch it to control."),
-                        (2, viewing, caps.screen, ic::MONITOR_PLAY, "Remote view", "See and control its screen in a window here, with its sound."),
-                        (3, role == Role::Mirror && host_is_me, true, ic::SCREENCAST, "Cast my screen", "Show this PC's screen on it. Touch it to control this PC."),
-                        (4, playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic), caps.audio_out.contains(&AudioSource::Mic), ic::MICROPHONE, "Wireless mic", "Use its microphone as this PC's microphone."),
-                        (5, sending.contains(&AudioSource::System), caps.audio_play, ic::SPEAKER_HIGH, "Speaker", "Play this PC's sound on it."),
-                    ];
-                    for (i, (id, active, supported, icon, title, desc)) in tiles.iter().enumerate() {
-                        if tile(ui, w, *active, p.online && *supported, icon, title, desc) {
+                    for (i, (id, on, avail, icon, title, desc)) in tiles.iter().enumerate() {
+                        let shown = match avail { Ok(()) => *desc, Err(why) => *why };
+                        if tile(ui, w, *on, avail.is_ok(), icon, title, shown) {
                             clicked = Some(*id);
                         }
                         if i % 3 == 2 {
@@ -565,37 +604,28 @@ impl App {
             });
             match clicked {
                 Some(0) => {
-                    self.engine.set_role(&p.id, Role::Own, "");
-                    self.place_beside(&p.id);
-                }
-                Some(1) => {
-                    if role == Role::SecondScreen && host_is_me {
-                        self.engine.set_role(&p.id, Role::Own, "");
+                    if edge_on {
+                        self.engine.set_edge(&p.id, false);
                     } else {
-                        self.engine.set_role(&p.id, Role::SecondScreen, &me);
+                        self.engine.set_role(&p.id, Role::Own, "");
+                        self.engine.set_edge(&p.id, true);
+                        self.place_beside(&p.id);
                     }
                 }
+                Some(1) => self.engine.set_role(&p.id, if second_on { Role::Own } else { Role::SecondScreen }, if second_on { "" } else { &me }),
                 Some(2) => {
-                    if !viewing {
-                        self.engine.view(&p.id, true, false, false);
-                    }
-                    self.page = Page::Viewer(p.id.clone());
-                }
-                Some(3) => {
-                    if role == Role::Mirror && host_is_me {
-                        self.engine.set_role(&p.id, Role::Own, "");
+                    if viewing {
+                        self.engine.stop_view(&p.id);
                     } else {
-                        self.engine.set_role(&p.id, Role::Mirror, &me);
+                        self.engine.view(&p.id, true, false, false);
+                        self.page = Page::Viewer(p.id.clone());
                     }
                 }
-                Some(4) => {
-                    let on = !(playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic));
-                    self.engine.request_audio(&p.id, AudioSource::Mic, on);
-                }
-                Some(5) => {
-                    let on = !sending.contains(&AudioSource::System);
-                    self.engine.send_audio(&p.id, AudioSource::System, on);
-                }
+                Some(3) => self.engine.set_role(&p.id, if cast_on { Role::Own } else { Role::Mirror }, if cast_on { "" } else { &me }),
+                Some(4) => self.engine.request_audio(&p.id, AudioSource::Mic, !mic_on),
+                Some(5) => self.engine.send_audio(&p.id, AudioSource::System, !speaker_on),
+                Some(6) => self.engine.request_audio(&p.id, AudioSource::System, !sound_in_on),
+                Some(7) => self.engine.send_audio(&p.id, AudioSource::Mic, !mic_out_on),
                 _ => {}
             }
             ui.add_space(16.0);
@@ -628,15 +658,6 @@ impl App {
                 ui.add_space(18.0);
                 ui.vertical(|ui| {
                     ui.collapsing("More options", |ui| {
-                        ui.label(RichText::new("Sound").strong());
-                        let mut v = wanted.contains(&AudioSource::System);
-                        if caps.audio_out.contains(&AudioSource::System) && ui.checkbox(&mut v, "Play its sound here").changed() {
-                            self.engine.request_audio(&p.id, AudioSource::System, v);
-                        }
-                        let mut v = sending.contains(&AudioSource::Mic);
-                        if caps.audio_play && ui.checkbox(&mut v, "Send this PC's microphone to it").changed() {
-                            self.engine.send_audio(&p.id, AudioSource::Mic, v);
-                        }
                         ui.add_space(8.0);
                         ui.label(RichText::new("What it may do on this PC").strong());
                         let mut perms = p.perms.clone();
@@ -809,70 +830,180 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Add a device").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).default_width(620.0).show(ctx, |ui| {
-            ui.columns(2, |cols| {
-                let ui = &mut cols[0];
-                ui.label(RichText::new("Show a code here").strong());
-                ui.label(RichText::new("Type it (or scan the QR) on the other device.").color(MUTED));
-                if self.pair_code.is_none() || self.engine.node.pairing_code().is_none() {
-                    if ui.button("Show pairing code").clicked() {
-                        let code = self.engine.node.open_pairing();
-                        let uri = self.engine.node.pairing_uri(&code);
-                        self.pair_qr = qr_texture(ctx, &uri);
-                        self.pair_code = Some(code);
-                    }
-                } else if let Some(code) = &self.pair_code {
-                    ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).size(34.0).strong().color(GOLD));
-                    if let Some(t) = &self.pair_qr {
-                        ui.image((t.id(), Vec2::splat(170.0)));
-                    }
-                    let ip = txu_core::node::local_ipv4().map(|i| i.to_string()).unwrap_or_default();
-                    ui.label(RichText::new(format!("This device: {ip}")).color(MUTED));
-                    ui.label(RichText::new("Valid for 3 minutes.").small().color(MUTED));
-                }
-                let ui = &mut cols[1];
-                ui.label(RichText::new("Enter a code from another device").strong());
-                let nearby = self.engine.state.lock().nearby.clone();
-                if nearby.is_empty() {
-                    ui.label(RichText::new("Looking for devices on this network…").color(MUTED));
-                }
-                for n in &nearby {
-                    if ui.selectable_label(self.pair_addr == n.addr, format!("{} {} · {}", kind_icon(n.kind), n.name, n.addr)).clicked() {
-                        self.pair_addr = n.addr.clone();
-                    }
-                }
+        let mut close_now = false;
+        egui::Window::new(RichText::new("Add a device").size(18.0).strong())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(520.0, 460.0))
+            .frame(egui::Frame::window(&ctx.style()).fill(PANEL).inner_margin(22))
+            .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Address");
-                    ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("192.168.1.20").desired_width(160.0));
+                    for (i, label) in [(0u8, format!("{}  Show a code here", ic::QR_CODE)), (1u8, format!("{}  Enter a code", ic::LINK))] {
+                        let sel = self.pair_tab == i;
+                        let b = egui::Button::new(RichText::new(label).size(14.5)).fill(if sel { CARD } else { TILE }).min_size(Vec2::new(236.0, 36.0));
+                        if ui.add(b).clicked() {
+                            self.pair_tab = i;
+                        }
+                    }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Code");
-                    ui.add(egui::TextEdit::singleline(&mut self.pair_input).hint_text("6 digits").desired_width(100.0));
-                });
-                let code: String = self.pair_input.chars().filter(|c| c.is_ascii_digit()).collect();
-                if ui.add_enabled(code.len() == 6 && !self.pair_addr.trim().is_empty(), egui::Button::new("Pair")).clicked() {
-                    self.engine.state.lock().pair_result = None;
-                    self.engine.node.pair(self.pair_addr.trim(), &code);
-                }
-                if ui.small_button("Search again").clicked() {
-                    self.engine.node.scan();
-                }
-                if let Some((ok, msg)) = self.engine.state.lock().pair_result.clone() {
-                    ui.label(RichText::new(msg).color(if ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }));
+                ui.add_space(16.0);
+                if self.pair_tab == 0 {
+                    self.pair_show_code(ui, ctx);
+                } else if self.pair_enter_code(ui) {
+                    close_now = true;
                 }
             });
-        });
-        if !open {
+        if !open || close_now {
             self.pair_open = false;
             self.engine.node.close_pairing();
             self.pair_code = None;
-            self.pair_input.clear();
+            self.pair_digits = Default::default();
             self.engine.state.lock().pair_result = None;
         }
-        if self.engine.state.lock().pair_result.as_ref().is_some_and(|r| r.0) && self.pair_code.is_none() {
-            // Paired from this side: keep the dialog open to show success.
-        }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    fn pair_show_code(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.pair_code.is_none() || self.engine.node.pairing_code().is_none() {
+            let code = self.engine.node.open_pairing();
+            let uri = self.engine.node.pairing_uri(&code);
+            self.pair_qr = qr_texture(ctx, &uri);
+            self.pair_code = Some(code);
+            self.pair_since = Some(Instant::now());
+        }
+        let code = self.pair_code.clone().unwrap_or_default();
+        ui.label(RichText::new("On your tablet or phone, open Add device and scan this QR code, or type the code.").color(MUTED));
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if let Some(t) = &self.pair_qr {
+                egui::Frame::new().fill(Color32::WHITE).corner_radius(10).inner_margin(8).show(ui, |ui| {
+                    ui.image((t.id(), Vec2::splat(176.0)));
+                });
+            }
+            ui.add_space(18.0);
+            ui.vertical(|ui| {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    for (i, ch) in code.chars().enumerate() {
+                        if i == 3 {
+                            ui.add_space(8.0);
+                        }
+                        digit_box(ui, &ch.to_string());
+                    }
+                });
+                ui.add_space(14.0);
+                let ip = txu_core::node::local_ipv4().map(|i| i.to_string()).unwrap_or_default();
+                ui.label(RichText::new(format!("{}  This PC: {ip}", ic::WIFI_HIGH)).color(MUTED));
+                let left = 180u64.saturating_sub(self.pair_since.map(|t| t.elapsed().as_secs()).unwrap_or(0));
+                ui.label(RichText::new(format!("Code expires in {}:{:02}", left / 60, left % 60)).color(MUTED));
+                ui.add_space(8.0);
+                if ui.button(format!("{}  New code", ic::ARROWS_CLOCKWISE)).clicked() {
+                    self.pair_code = None;
+                }
+            });
+        });
+        if let Some((ok, msg)) = self.engine.state.lock().pair_result.clone() {
+            ui.add_space(10.0);
+            ui.label(RichText::new(msg).color(if ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }));
+        }
+    }
+
+    /// Returns true when pairing succeeded (dialog can close).
+    fn pair_enter_code(&mut self, ui: &mut egui::Ui) -> bool {
+        let nearby = self.engine.state.lock().nearby.clone();
+        ui.label(RichText::new("1. Choose the device").strong());
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+            if nearby.is_empty() {
+                ui.label(RichText::new("Looking for devices on this network…").color(MUTED));
+            }
+            for n in &nearby {
+                let sel = self.pair_addr == n.addr;
+                let resp = egui::Frame::new().fill(if sel { CARD } else { TILE }).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(kind_icon(n.kind)).size(18.0));
+                        ui.label(RichText::new(&n.name).size(15.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(&n.addr).color(MUTED)));
+                    });
+                });
+                if ui.interact(resp.response.rect, ui.id().with(("near", &n.addr)), Sense::click()).clicked() {
+                    self.pair_addr = n.addr.clone();
+                }
+                ui.add_space(4.0);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("or address").color(MUTED));
+            ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("192.168.1.20").desired_width(180.0));
+            if ui.small_button(format!("{} Search again", ic::ARROWS_CLOCKWISE)).clicked() {
+                self.engine.node.scan();
+            }
+        });
+        ui.add_space(14.0);
+        ui.label(RichText::new("2. Type the 6-digit code shown on it").strong());
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let mut focus_next: Option<usize> = None;
+            for i in 0..6 {
+                if i == 3 {
+                    ui.add_space(8.0);
+                }
+                let id = ui.id().with(("pin", i));
+                let before = self.pair_digits[i].clone();
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.pair_digits[i])
+                        .id(id)
+                        .font(FontId::proportional(26.0))
+                        .horizontal_align(egui::Align::Center)
+                        .desired_width(40.0)
+                        .margin(egui::Margin::symmetric(4, 8)),
+                );
+                if r.changed() {
+                    let digits: String = self.pair_digits[i].chars().filter(|c| c.is_ascii_digit()).collect();
+                    if digits.len() > 1 {
+                        // Pasted a whole code: spread it over the boxes.
+                        for (k, ch) in digits.chars().take(6 - i).enumerate() {
+                            self.pair_digits[i + k] = ch.to_string();
+                        }
+                        focus_next = Some((i + digits.len()).min(5));
+                    } else {
+                        let new = digits.chars().last().map(|c| c.to_string()).unwrap_or_default();
+                        let advanced = !new.is_empty() && new != before;
+                        self.pair_digits[i] = new;
+                        if advanced && i < 5 {
+                            focus_next = Some(i + 1);
+                        }
+                    }
+                }
+                if r.has_focus() && self.pair_digits[i].is_empty() && i > 0 && ui.input(|inp| inp.key_pressed(egui::Key::Backspace)) && before.is_empty() {
+                    focus_next = Some(i - 1);
+                }
+            }
+            if let Some(n) = focus_next {
+                ui.memory_mut(|m| m.request_focus(ui.id().with(("pin", n))));
+            }
+        });
+        let code: String = self.pair_digits.concat();
+        ui.add_space(14.0);
+        let ready = code.len() == 6 && !self.pair_addr.trim().is_empty();
+        let pairing = self.engine.state.lock().pair_result.is_none() && self.pair_started;
+        if ui.add_enabled(ready && !pairing, egui::Button::new(RichText::new(if pairing { "Pairing…" } else { "Pair" }).size(16.0).strong()).min_size(Vec2::new(476.0, 40.0)).fill(CARD)).clicked() {
+            self.engine.state.lock().pair_result = None;
+            self.pair_started = true;
+            self.engine.node.pair(self.pair_addr.trim(), &code);
+        }
+        if let Some((ok, msg)) = self.engine.state.lock().pair_result.clone() {
+            self.pair_started = false;
+            ui.add_space(8.0);
+            ui.label(RichText::new(if ok { format!("{}  Paired", ic::CHECK_CIRCLE) } else { format!("{}  {msg}", ic::WARNING_CIRCLE) }).color(if ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }));
+            if ok {
+                return true;
+            }
+        }
+        false
     }
 
     fn settings_dialog(&mut self, ctx: &egui::Context) {
@@ -943,18 +1074,40 @@ fn tile(ui: &mut egui::Ui, w: f32, active: bool, enabled: bool, icon: &str, titl
     let hovered = enabled && resp.hovered();
     let fill = if active { CARD } else if hovered { TILE_HOVER } else { TILE };
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(14), if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(if active { 2.0_f32 } else { 1.0 }, if active { GOLD } else { Color32::from_white_alpha(25) }), StrokeKind::Inside);
-    let tc = if enabled { Color32::WHITE } else { MUTED };
-    p.text(rect.left_top() + Vec2::new(16.0, 12.0), Align2::LEFT_TOP, icon, FontId::proportional(28.0), if active { GOLD } else { tc });
+    p.rect(rect, CornerRadius::same(14), fill, Stroke::new(1.0_f32, if active { Color32::from_white_alpha(70) } else { Color32::from_white_alpha(20) }), StrokeKind::Inside);
+    let tc = if enabled { Color32::WHITE } else { MUTED.gamma_multiply(0.7) };
+    p.text(rect.left_top() + Vec2::new(16.0, 12.0), Align2::LEFT_TOP, icon, FontId::proportional(28.0), tc);
     p.text(rect.left_top() + Vec2::new(16.0, 50.0), Align2::LEFT_TOP, title, FontId::proportional(17.0), tc);
-    if active {
-        let pill = Rect::from_min_size(rect.right_top() + Vec2::new(-52.0, 14.0), Vec2::new(38.0, 20.0));
-        p.rect_filled(pill, CornerRadius::same(10), GOLD);
-        p.text(pill.center(), Align2::CENTER_CENTER, "ON", FontId::proportional(11.5), Color32::from_rgb(20, 20, 20));
-    }
-    let galley = p.layout(desc.to_string(), FontId::proportional(12.0), if enabled { MUTED } else { MUTED.gamma_multiply(0.6) }, w - 32.0);
+    // On/off switch.
+    let track = Rect::from_min_size(rect.right_top() + Vec2::new(-58.0, 16.0), Vec2::new(42.0, 24.0));
+    let on_col = if enabled { Color32::from_rgb(230, 230, 230) } else { Color32::from_rgb(90, 90, 90) };
+    p.rect_filled(track, CornerRadius::same(12), if active { on_col } else { Color32::from_rgb(60, 60, 60) });
+    let knob_x = if active { track.right() - 12.0 } else { track.left() + 12.0 };
+    p.circle_filled(Pos2::new(knob_x, track.center().y), 9.0, if active { Color32::from_rgb(25, 25, 25) } else { Color32::from_rgb(170, 170, 170) });
+    let galley = p.layout(desc.to_string(), FontId::proportional(12.0), if enabled { MUTED } else { Color32::from_rgb(200, 150, 90) }, w - 32.0);
     p.galley(rect.left_top() + Vec2::new(16.0, 76.0), galley, MUTED);
-    resp.on_hover_text(if enabled { desc } else { "Not available for this device right now" }).clicked()
+    resp.on_hover_text(desc).clicked()
+}
+
+/// One large read-only digit box (pairing code display).
+fn digit_box(ui: &mut egui::Ui, d: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 56.0), Sense::hover());
+    ui.painter().rect(rect, CornerRadius::same(8), TILE, Stroke::new(1.0_f32, Color32::from_white_alpha(40)), StrokeKind::Inside);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, d, FontId::proportional(28.0), Color32::WHITE);
+}
+
+/// Small on/off switch widget.
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(46.0, 26.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(13), if *on { Color32::from_rgb(230, 230, 230) } else { Color32::from_rgb(60, 60, 60) });
+    let x = if *on { rect.right() - 13.0 } else { rect.left() + 13.0 };
+    p.circle_filled(Pos2::new(x, rect.center().y), 10.0, if *on { Color32::from_rgb(25, 25, 25) } else { Color32::from_rgb(170, 170, 170) });
+    resp
 }
 
 fn name(peers: &[PeerStatus], id: &str) -> String {

@@ -51,7 +51,7 @@ public final class Hub {
         Files.init(c);
     }
 
-    void changed() { for (Runnable r : listeners) main.post(r); }
+    void changed() { for (Runnable r : listeners) main.post(r); main.post(CoreService::refresh); }
 
     void toast(String s) { main.post(() -> Toast.makeText(app, s, Toast.LENGTH_LONG).show()); }
 
@@ -95,7 +95,7 @@ public final class Hub {
             switch (type) {
                 case 1: peers = new JSONArray(str(ev, 1)); worker.post(this::applyRole); changed(); break;
                 case 2: nearby = new JSONArray(str(ev, 1)); changed(); break;
-                case 3: changed(); break;
+                case 3: { String id = str(ev, 1); worker.post(() -> restoreRoutes(id)); changed(); break; }
                 case 4: { String id = str(ev, 1); worker.post(() -> peerGone(id)); changed(); break; }
                 case 5: onFrame(ev); break;
                 case 6: desk = new JSONObject(str(ev, 1)); worker.post(this::applyRole); changed(); break;
@@ -278,6 +278,23 @@ public final class Hub {
     }
 
     // ------------------------------------------------------------ audio routes (receiver side)
+
+    /** Remember the tablet's own switches per device (restored when it reconnects). */
+    void rememberRoute(String peer, String route, boolean on) {
+        java.util.Set<String> set = new java.util.HashSet<>(app.getSharedPreferences("txu", 0).getStringSet("routes", new java.util.HashSet<>()));
+        if (on) set.add(peer + "|" + route); else set.remove(peer + "|" + route);
+        app.getSharedPreferences("txu", 0).edit().putStringSet("routes", set).apply();
+    }
+
+    void restoreRoutes(String peer) {
+        for (String r : app.getSharedPreferences("txu", 0).getStringSet("routes", new java.util.HashSet<>())) {
+            if (!r.startsWith(peer + "|")) continue;
+            String route = r.substring(peer.length() + 1);
+            if (route.equals("mic")) MicService.addPeer(app, peer);
+            else if (route.equals("speaker")) requestAudio(peer, "system", true);
+            else if (route.equals("sound")) ShareService.requestAudio(app, peer);
+        }
+    }
 
     void requestAudio(String peer, String source, boolean on) {
         if (on) wanted.add(peer + "|" + source); else { wanted.remove(peer + "|" + source); AudioOut.stop(peer, Proto.audioCode(source)); }
