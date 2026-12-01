@@ -1,0 +1,19 @@
+[package]
+name = "txu-android"
+description = "JNI bridge exposing the Trinix Ultra core to the Android app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "txu"
+crate-type = ["cdylib"]
+
+[dependencies]
+txu-core = { path = "../core" }
+serde_json.workspace = true
+log.workspace = true
+jni = { version = "0.21", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Trinix Ultra
+GenericName=Screen, keyboard & sound sharing
+Comment=One desk for your PCs, tablets and phones: share screens, keyboard and mouse, clipboard, files and sound
+Exec=trinix-ultra
+Icon=trinix-ultra
+Terminal=false
+Categories=Network;RemoteAccess;Utility;
+Keywords=screen;share;kvm;keyboard;mouse;mirror;second screen;tablet;clipboard;microphone;
+StartupWMClass=trinix-ultra

@@ -1,0 +1,43 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev pkg-config fakeroot
+      - run: cargo test -p txu-core -p trinix-ultra
+      - run: scripts/package.sh linux
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: dist/* }
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: x86_64-pc-windows-gnu }
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: scripts/package.sh windows
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/*.zip }
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android,armv7-linux-androideabi }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '9.3.1' }
+      - run: sdkmanager "ndk;27.2.12479018" "platforms;android-35"
+      - run: cargo install cargo-ndk --locked
+      - run: scripts/build-android.sh debug
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: android/app/build/outputs/apk/debug/*.apk }

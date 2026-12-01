@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Trinix
-Comment=Share and view screens on your local network
-Exec=trinix
-Icon=trinix
-Terminal=false
-Categories=Network;RemoteAccess;
-StartupNotify=true

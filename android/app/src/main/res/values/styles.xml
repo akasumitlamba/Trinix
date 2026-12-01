@@ -1,12 +1,19 @@
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#26734D</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:statusBarColor">#F7F8F7</item>
-        <item name="android:navigationBarColor">#F7F8F7</item>
-        <item name="android:windowBackground">#F7F8F7</item>
-        <item name="android:windowActionModeOverlay">true</item>
+    <color name="bg">#111111</color>
+    <color name="panel">#181818</color>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#2E2E2E</item>
+        <item name="android:colorPrimaryDark">#111111</item>
+        <item name="android:colorAccent">#E2E2E2</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">#111111</item>
+        <item name="android:navigationBarColor">#111111</item>
+    </style>
+    <style name="FullTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">#E2E2E2</item>
+    </style>
+    <style name="Invisible" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowNoDisplay">false</item>
     </style>
 </resources>

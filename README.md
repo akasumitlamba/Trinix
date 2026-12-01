@@ -1,115 +1,82 @@
-# Trinix – Multi Monitor Control
+# Trinix Ultra
 
-Trinix is a free, open-source application being built to share, control,
-and extend screens across Linux, Windows, and Android devices over a local
-network. View another device in a window, use your keyboard and mouse or touch
-to control it, and turn another device into an additional display as these
-capabilities become available.
+**One desk for your PCs, tablets and phones.** Share screens, one keyboard and mouse, the clipboard, files, sound and microphones between Linux, Windows and Android over your local network. No account, no cloud, encrypted end to end.
 
-Built in Rust, with local connections and no cloud accounts. Wi-Fi is the primary
-connection method; wired networking is part of the planned experience. macOS and
-iOS are not currently targeted.
+Trinix Ultra merges **Trinix** (screen sharing) and **Velixa** (keyboard/mouse, clipboard, files and audio sharing) into one app built around two ideas:
 
-## Quick start
+- **The Desk.** Every paired device is a screen on one shared layout, arranged like your real table. Every device keeps its own synced copy, so there's no coordinator PC.
+- **Focus.** Your keyboard and mouse work on one device at a time. Focus moves when you push the pointer across a screen edge, or click into a device's window. The clipboard follows focus.
 
-This is an early test version. Installers are on the project's
-[Releases page](https://github.com/reduckyLang/Trinix/releases) as an
-unsigned pre-release. You need two devices on the same Wi-Fi.
+See [docs/DESIGN.md](docs/DESIGN.md) for how the two apps were merged.
 
-1. Install Trinix on both devices (Windows, Linux or Android).
-2. On the device that shares its screen, open the app and press **Share this screen**, then press **Copy connection link**.
-3. Send the link to the other device, open Trinix there, paste the link under **View a screen**, and press **Connect**.
+## What you can do
 
-Step-by-step guides: [Getting started](docs/GETTING_STARTED.md), [Can't connect?](docs/HELP.md), [Glossary](docs/GLOSSARY.md).
+Pick a device, then pick how to use it:
 
-## Goals
-- Share a screen between Linux, Windows and Android (host to viewer, any direction).
-- View an Android phone on a PC and control it from the PC.
-- Stream a PC screen (or later a virtual extended monitor) to a phone or other device.
-- **Fully wireless**: everything works over Wi-Fi/LAN with no cable, including Android (wireless adb, Wi-Fi streaming), with adaptive bitrate and automatic reconnects.
-- Automatic device discovery on the LAN (mDNS).
+| Mode | What happens |
+|---|---|
+| **Side by side** | Push your PC's mouse across the shared screen edge to use the other device. Typing goes with it, and the clipboard follows. Ctrl+Alt+Backspace brings the mouse home. |
+| **Second screen** | A tablet (or another PC) becomes an extra monitor of your PC, through a KDE/GNOME virtual monitor. Touch it to control. |
+| **Remote view** | See and control another device's screen in a window, with its sound. |
+| **Cast my screen / Mirror** | Show your PC's screen on the tablet. Touch controls the PC. |
+| **Wireless mic** | The tablet's microphone becomes a microphone on your PC ("Trinix Ultra Microphone"). |
+| **Speaker** | Your PC's sound plays on the tablet. |
 
-## Platform matrix
-| Platform | Host (shares screen) | Viewer (displays screen) |
-|----------|----------------------|--------------------------------|
-| Linux    | implemented, desktop validation pending | implemented, desktop validation pending |
-| Windows  | implemented, physical-device validation pending | implemented, physical-device validation pending |
-| Android  | capture alpha; emulator tested | viewer alpha; Android 10/11/14/16 emulator tested |
-| Browser (ChromeOS, TVs, old laptops, Fire tablets) | - | planned |
+Files: **Send files…** on the PC, or **Share → Trinix Ultra** on Android. Received files go to `Downloads/Trinix Ultra`.
 
-## Contributor starting point
+## Platforms
 
-Read the [development guide](docs/DEVELOPMENT.md) for current evidence, missing
-features, architecture, next milestones and the PR workflow.
+| | Linux (Wayland/KDE, GNOME) | Windows 10/11 | Android 10+ |
+|---|---|---|---|
+| Share its screen | ✔ PipeWire portal | ✔ DXGI | ✔ MediaProjection |
+| View / control others | ✔ | ✔ | ✔ touch |
+| Second screen (virtual monitor) | ✔ host | needs a virtual display driver | ✔ as display |
+| Keyboard & mouse source (edges) | ✔ InputCapture portal | ✔ low-level hooks | — |
+| Be controlled | ✔ RemoteDesktop portal | ✔ SendInput | ✔ Accessibility |
+| Clipboard | ✔ | ✔ | ✔ (reading needs the app's keyboard on Android ≤ 12) |
+| Files | ✔ | ✔ | ✔ |
+| Send sound / mic | ✔ / ✔ | ✔ / ✔ | ✔ (Android 10+ capture) / ✔ |
+| Virtual mic for received mic | ✔ automatic | VB-CABLE | — |
 
-## Architecture (Cargo workspace)
-- `core`: protocol (serde + bincode, version byte first), framing, input events, platform traits (Capture, Encoder, Decoder, InputInjector), adaptive bitrate and reconnect logic.
-- `host-linux`: X11 capture and a PipeWire portal backend, selected automatically for the desktop session; optional keyboard/mouse control is implemented.
-- Windows host: GStreamer DXGI desktop capture with shared H.264/TCP streaming; optional keyboard/mouse control is implemented.
-- `viewer`: egui/eframe viewer for Linux and Windows.
-- Browser streaming: planned; the static project website is not a streaming viewer.
-- `android-bridge` / `android`: shared Rust networking via JNI, with native Java UI and MediaCodec decoding. Phone capture uses MediaProjection and surface H.264; optional accessibility and keyboard control are implemented. See [Android build/install instructions](android/README.md).
-- Networking: TCP with desktop nearby-device discovery and persistent pairing. QUIC remains planned.
+Test status: [docs/TESTING.md](docs/TESTING.md).
 
-The workspace includes `core`, Linux capture, GStreamer H.264 codecs, a host,
-a desktop viewer, and latency tools. Linux host/viewer paths are implemented;
-real desktop and Wi-Fi acceptance is still pending. See [docs/HOST.md](docs/HOST.md),
-[docs/VIEWER.md](docs/VIEWER.md), [docs/WINDOWS.md](docs/WINDOWS.md), and [docs/ROADMAP.md](docs/ROADMAP.md).
+## Install
 
-The cross-device product requirements and acceptance gates are in
-[docs/CROSS_DEVICE.md](docs/CROSS_DEVICE.md). Mirroring, remote control, and
-extended displays are separate capabilities. Remote control is in alpha testing;
-experimental Wayland virtual displays are implemented on supported desktops. KDE
-creation, video streaming and cleanup passed a live local test. Windows and X11 extension are not implemented. See
-[remote control](docs/REMOTE_CONTROL.md) and [extended displays](docs/EXTENDED_DISPLAYS.md).
+- **Linux:** `sudo apt install ./trinix-ultra_1.0.0_amd64.deb`, then start *Trinix Ultra* from the menu.
+- **Windows:** unzip `TrinixUltra-1.0.0-Windows-Portable.zip` and run `Trinix Ultra.exe` (see [docs/WINDOWS.md](docs/WINDOWS.md)).
+- **Android:** install `TrinixUltra-1.0.0-Android.apk`, open it and tap **Finish setup**.
 
-## Clean-room policy
-Our protocol and code are original. No code, protocols, drivers, or assets are
-copied from proprietary applications. Third-party open-source work may be studied
-only where its license permits, with appropriate attribution in NOTICE.
+Then on the PC choose **Add device → Show pairing code**, and on the tablet **Add device → Scan QR code** (or type the 6-digit code). Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
-## Known limits
-- Linux sharing supports X11 and system-authorized Wayland capture. Wayland requires a working desktop portal backend; physical-device validation is pending.
-- Android can view PC streams and explicitly share its own screen. Remote control requires explicit accessibility permission and a separate per-share grant; Android control acceptance testing is still in progress.
-- Experimental Linux Wayland extension needs a compositor that supports virtual monitors. Windows virtual displays require a separate display driver.
+## Build from source
 
-## Status
-Early development: core foundation complete; Linux streaming components exist.
-Windows capture and H.264 decoding are implemented with GStreamer; physical-device
-validation is pending. An Android viewer APK is built and real desktop video
-decoding passed on Android 10, 11, 14 and 16 emulators; physical phone tests
-remain pending. Desktop and Android sharing use private session links and pinned
-TLS 1.3. Desktop devices on the same Wi-Fi can use Nearby and one-time mutual
-code confirmation, followed by stored pinned reconnects. Nearby may not work on
-guest or shared Wi-Fi; pasting a private viewing link remains the fallback.
-Android discovery/pairing and in-app QR scanning are not implemented. Physical
-multi-device verification remains pending. Input forwarding is implemented and
-undergoing platform acceptance testing. Windows/X11 virtual displays remain future work. Wayland extension is experimental. Legacy plaintext compatibility is opt-in in
-the viewer. See [secure connection instructions](docs/SECURE_CONNECTIONS.md). See [docs/STATUS.md](docs/STATUS.md).
+See [docs/BUILDING.md](docs/BUILDING.md). Short version on Linux:
+
+```bash
+source scripts/dev-env.sh
+cargo run --release -p trinix-ultra          # desktop app
+scripts/build-android.sh                     # Android APK
+scripts/package.sh                           # all release artifacts into dist/
+```
+
+## Layout
+
+```
+crates/core          shared Rust core: identity, PAKE pairing, TLS sessions, discovery, desk sync, protocol
+crates/desktop       Linux + Windows app (egui): engine, platform layers, UI
+crates/android-jni   JNI bridge that runs the same core inside the Android app
+android/             Android app (Java): viewer, screen share, accessibility input, audio, files
+docs/                design, protocol, user guide, building, testing
+```
+
+## Privacy and security
+
+- Every device has its own certificate. Pairing uses a 6-digit code with SPAKE2, bound to both certificates, so a stranger on the network can't pair or intercept.
+- After pairing, devices reconnect over mutually pinned TLS 1.3.
+- Screen viewing asks first by default. The OS also shows its own sharing indicator (KDE portal, Android capture prompt).
+- Per-device permissions cover control, viewing, clipboard, files and sound.
+- Traffic stays on your network: TCP 38400 and UDP 38401. Nothing is sent to the internet.
 
 ## License
-Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-GStreamer, libav (gst-libav), and x264 are loaded dynamically from the user's
-system at run time. They are never bundled or statically linked by this project.
-The application itself is Apache-2.0. Supply-chain license compliance for Cargo
-dependencies is enforced in CI via `cargo deny` (see `deny.toml`). See
-[NOTICE](NOTICE) for the runtime components table and [docs/CODEC.md](docs/CODEC.md)
-for per-platform codec strategy.
-
-
-## Linux alpha installer
-
-Debian/Ubuntu package generation and local installation instructions are in
-[docs/INSTALLERS.md](docs/INSTALLERS.md). This packages the Linux development
-prototype; it does not mean all cross-device features are complete.
-
-## App interface
-
-**Share this screen** and **View a screen** are separate destinations.
-Nearby devices and paired-device management are in View a screen. Private-link
-paste is under **Can't find your device? Use a link**. Quality/network settings
-are under Technical details, and live connection statistics under Details. Android sharing requires
-fresh system consent and includes a Stop action in its ongoing notification.
-
-![Light desktop interface](docs/images/desktop-light.png)
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

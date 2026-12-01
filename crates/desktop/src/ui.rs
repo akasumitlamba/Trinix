@@ -1,0 +1,992 @@
+//! egui user interface: the Desk canvas, device panel with quick modes,
+//! viewer tabs, pairing and consent dialogs.
+
+use std::{collections::HashMap, sync::Arc, time::Instant};
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
+use txu_core::{AudioSource, Caps, Consent, DeviceKind, Edge, InputEvent, LocalInfo, MouseButton, PeerStatus, Role};
+
+use egui_phosphor::regular as ic;
+
+use crate::{
+    engine::{Engine, Focus, PromptKind},
+    keys,
+};
+
+// Palette: neutral greyish-black, no colour tint. One soft light accent.
+const BG: Color32 = Color32::from_rgb(17, 17, 17);
+const PANEL: Color32 = Color32::from_rgb(24, 24, 24);
+const CARD: Color32 = Color32::from_rgb(46, 46, 46);
+const CARD_OFF: Color32 = Color32::from_rgb(30, 30, 30);
+const GOLD: Color32 = Color32::from_rgb(226, 226, 226);
+const CYAN: Color32 = Color32::from_rgb(200, 200, 200);
+const MUTED: Color32 = Color32::from_rgb(140, 140, 140);
+const TILE: Color32 = Color32::from_rgb(31, 31, 31);
+const TILE_HOVER: Color32 = Color32::from_rgb(38, 38, 38);
+const LOCAL: Color32 = Color32::from_rgb(70, 70, 70);
+
+#[derive(PartialEq, Clone)]
+enum Page {
+    Devices,
+    Arrange,
+    Viewer(String),
+}
+
+pub struct App {
+    engine: Arc<Engine>,
+    page: Page,
+    selected: Option<String>,
+    drag: Option<(String, Vec2)>,
+    drag_pos: HashMap<String, Pos2>,
+    zoom: f32,
+    pair_open: bool,
+    pair_code: Option<String>,
+    pair_qr: Option<TextureHandle>,
+    pair_addr: String,
+    pair_input: String,
+    settings_open: bool,
+    name_edit: String,
+    textures: HashMap<String, TextureHandle>,
+    info_sent: Option<(u32, u32)>,
+    viewer_mods: egui::Modifiers,
+    last_abs: Option<(f32, f32)>,
+    fullscreen: bool,
+    started: Instant,
+    shot_requested: bool,
+    logo: Option<TextureHandle>,
+    minimized_once: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Arc<Engine>) -> Self {
+        engine.set_ctx(cc.egui_ctx.clone());
+        style(&cc.egui_ctx);
+        let name = engine.node.name();
+        Self {
+            engine,
+            page: Page::Devices,
+            selected: None,
+            drag: None,
+            drag_pos: HashMap::new(),
+            zoom: 1.0,
+            pair_open: false,
+            pair_code: None,
+            pair_qr: None,
+            pair_addr: String::new(),
+            pair_input: String::new(),
+            settings_open: false,
+            name_edit: name,
+            textures: HashMap::new(),
+            info_sent: None,
+            viewer_mods: Default::default(),
+            last_abs: None,
+            fullscreen: false,
+            started: Instant::now(),
+            shot_requested: false,
+            logo: image::load_from_memory(include_bytes!("../../../assets/icon-256.png")).ok().map(|i| {
+                let i = i.to_rgba8();
+                cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR)
+            }),
+            minimized_once: false,
+        }
+    }
+
+    /// TXU_SCREENSHOT=path.png saves a screenshot of the window after a few seconds
+    /// (TXU_SCREENSHOT_SELECT selects the first paired device, TXU_SCREENSHOT_PAGE=pair opens pairing,
+    /// TXU_SCREENSHOT_VIEW=first opens the first viewer tab).
+    fn debug_screenshot(&mut self, ctx: &egui::Context) {
+        let Ok(path) = std::env::var("TXU_SCREENSHOT") else { return };
+        let delay = std::env::var("TXU_SCREENSHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(4.0);
+        let t = self.started.elapsed().as_secs_f32();
+        if t > delay - 1.0 && t < delay {
+            if std::env::var("TXU_SCREENSHOT_SELECT").is_ok() && self.selected.is_none() {
+                self.selected = self.engine.state.lock().peers.first().map(|p| p.id.clone());
+            }
+            if std::env::var("TXU_SCREENSHOT_PAGE").as_deref() == Ok("pair") && !self.pair_open {
+                self.pair_open = true;
+            }
+            if std::env::var("TXU_SCREENSHOT_VIEW").is_ok() && self.page != Page::Arrange {
+                if let Some(p) = self.engine.state.lock().viewers.keys().next().cloned() {
+                    self.page = Page::Viewer(p);
+                }
+            }
+        }
+        if t > delay && !self.shot_requested {
+            self.shot_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        let shot = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        if let Some(img) = shot {
+            let [w, h] = img.size;
+            let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, bytes) {
+                let _ = buf.save(&path);
+                log::info!("screenshot saved to {path}");
+            }
+        }
+        if t < delay + 3.0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn report_screen(&mut self, ctx: &egui::Context) {
+        let (size, ppp) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().native_pixels_per_point.unwrap_or(1.0)));
+        let Some(size) = size else { return };
+        let px = ((size.x * ppp) as u32, (size.y * ppp) as u32);
+        if self.info_sent == Some(px) || px.0 < 100 {
+            return;
+        }
+        self.info_sent = Some(px);
+        self.engine.node.set_local_info(local_info(px.0, px.1, ppp));
+        // Keep this device's card the size of its screen (logical units), unless the
+        // keyboard/mouse capture already reported the exact desktop size.
+        if self.engine.state.lock().capture_bounds {
+            return;
+        }
+        let me = self.engine.node.id();
+        let (w, h) = (size.x, size.y);
+        self.engine.node.update_desk(|d| match d.card_mut(&me) {
+            Some(c) if (c.w - w).abs() > 1.0 || (c.h - h).abs() > 1.0 => {
+                c.w = w;
+                c.h = h;
+                true
+            }
+            _ => false,
+        });
+    }
+}
+
+pub fn local_info(w: u32, h: u32, density: f32) -> LocalInfo {
+    LocalInfo {
+        w,
+        h,
+        density,
+        caps: Caps {
+            screen: true,
+            control: true,
+            kvm_source: true,
+            clipboard: true,
+            files: true,
+            audio_out: vec![AudioSource::System, AudioSource::Mic],
+            audio_play: true,
+            virtual_mic: cfg!(target_os = "linux"),
+        },
+    }
+}
+
+fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
+    let mut v = egui::Visuals::dark();
+    v.widgets.inactive.corner_radius = CornerRadius::same(8);
+    v.widgets.hovered.corner_radius = CornerRadius::same(8);
+    v.widgets.active.corner_radius = CornerRadius::same(8);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(18));
+    v.panel_fill = PANEL;
+    v.window_fill = PANEL;
+    v.extreme_bg_color = BG;
+    v.selection.bg_fill = CARD;
+    v.widgets.hovered.bg_fill = TILE_HOVER;
+    v.widgets.inactive.bg_fill = TILE;
+    v.widgets.inactive.weak_bg_fill = TILE;
+    v.widgets.active.bg_fill = CARD;
+    v.window_corner_radius = CornerRadius::same(10);
+    ctx.set_visuals(v);
+    let mut s = (*ctx.style()).clone();
+    s.spacing.item_spacing = Vec2::new(8.0, 7.0);
+    s.spacing.button_padding = Vec2::new(12.0, 6.0);
+    use egui::{FontFamily, TextStyle};
+    s.text_styles = [
+        (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+    ]
+    .into();
+    ctx.set_style(s);
+}
+
+fn kind_icon(k: DeviceKind) -> &'static str {
+    match k {
+        DeviceKind::Linux => ic::LINUX_LOGO,
+        DeviceKind::Windows => ic::WINDOWS_LOGO,
+        DeviceKind::Android => ic::DEVICE_TABLET,
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.report_screen(ctx);
+        self.debug_screenshot(ctx);
+        if !self.minimized_once {
+            self.minimized_once = true;
+            if std::env::args().any(|a| a == "--minimized") {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
+        if self.started.elapsed().as_secs() < 2 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        if !self.fullscreen {
+            self.top_bar(ctx);
+            self.bottom_bar(ctx);
+            if self.page == Page::Devices {
+                self.device_list(ctx);
+            }
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| match self.page.clone() {
+            Page::Devices => self.device_page(ui),
+            Page::Arrange => self.desk(ui),
+            Page::Viewer(p) => self.viewer(ui, &p),
+        });
+        self.pair_dialog(ctx);
+        self.settings_dialog(ctx);
+        self.prompt_dialog(ctx);
+    }
+}
+
+impl App {
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 10))).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(l) = &self.logo {
+                    ui.image((l.id(), Vec2::splat(28.0)));
+                }
+                ui.label(RichText::new("Trinix Ultra").size(20.0).strong().color(GOLD));
+                ui.add_space(12.0);
+                let state = self.engine.state.lock();
+                let focus = match &state.focus {
+                    Some(Focus::Edge(p)) => format!("{}  Keyboard & mouse on {}", ic::MOUSE, name(&state.peers, p)),
+                    Some(Focus::Window(p)) => format!("{}  Keyboard & mouse in {} window", ic::MOUSE, name(&state.peers, p)),
+                    _ => format!("{}  Keyboard & mouse on this PC", ic::MOUSE),
+                };
+                let kvm = state.kvm_status.clone();
+                let tabs: Vec<(String, String)> = state.viewers.keys().map(|k| (k.clone(), name(&state.peers, k))).collect();
+                drop(state);
+                ui.label(RichText::new(focus).color(CYAN)).on_hover_text("Where your keyboard and mouse are working. Ctrl+Alt+Backspace brings them home.");
+                ui.add_space(12.0);
+                if ui.selectable_label(self.page == Page::Devices, format!("{}  Devices", ic::SQUARES_FOUR)).clicked() {
+                    self.page = Page::Devices;
+                }
+                if ui.selectable_label(self.page == Page::Arrange, format!("{}  Arrange screens", ic::ARROWS_OUT_CARDINAL)).clicked() {
+                    self.page = Page::Arrange;
+                }
+                for (id, n) in tabs {
+                    if ui.selectable_label(self.page == Page::Viewer(id.clone()), format!("{}  {n}", ic::MONITOR_PLAY)).clicked() {
+                        self.page = Page::Viewer(id);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(RichText::new(ic::GEAR).size(17.0)).on_hover_text("Settings").clicked() {
+                        self.settings_open = true;
+                    }
+                    if !kvm.is_empty() {
+                        ui.label(RichText::new(kvm).small().color(MUTED));
+                    }
+                });
+            });
+        });
+    }
+
+    fn bottom_bar(&mut self, ctx: &egui::Context) {
+        let (toasts, transfers, peers) = {
+            let s = self.engine.state.lock();
+            (s.toasts.iter().map(|t| t.0.clone()).collect::<Vec<_>>(), s.transfers.iter().rev().take(4).cloned().collect::<Vec<_>>(), s.peers.clone())
+        };
+        if toasts.is_empty() && transfers.is_empty() {
+            return;
+        }
+        egui::TopBottomPanel::bottom("bottom").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 8))).show(ctx, |ui| {
+            for t in &transfers {
+                ui.horizontal(|ui| {
+                    let dir = if t.incoming { ic::DOWNLOAD_SIMPLE } else { ic::UPLOAD_SIMPLE };
+                    ui.label(format!("{dir} {} · {}", t.name, name(&peers, &t.peer)));
+                    match &t.result {
+                        None => {
+                            let frac = if t.size == 0 { 1.0 } else { t.done as f32 / t.size as f32 };
+                            let secs = t.started.elapsed().as_secs_f32().max(0.1);
+                            ui.add(egui::ProgressBar::new(frac).desired_width(180.0).text(format!("{:.1} MB/s", t.done as f32 / secs / 1e6)));
+                            if ui.small_button(ic::X).clicked() {
+                                self.engine.cancel_transfer(t.id);
+                            }
+                        }
+                        Some(Ok(m)) => {
+                            ui.label(RichText::new(format!("{} {}", ic::CHECK_CIRCLE, short_path(m))).color(Color32::LIGHT_GREEN));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).color(Color32::LIGHT_RED));
+                        }
+                    }
+                });
+            }
+            for t in toasts {
+                ui.label(RichText::new(t).color(GOLD));
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- desk
+
+    fn desk(&mut self, ui: &mut egui::Ui) {
+        let (desk, peers) = {
+            let s = self.engine.state.lock();
+            (s.desk.clone(), s.peers.clone())
+        };
+        let me = self.engine.node.id();
+        let avail = ui.available_rect_before_wrap();
+        let (resp, painter) = ui.allocate_painter(avail.size(), Sense::click());
+        if desk.cards.is_empty() {
+            return;
+        }
+        // Fit all cards.
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for c in &desk.cards {
+            x0 = x0.min(c.x);
+            y0 = y0.min(c.y);
+            x1 = x1.max(c.right());
+            y1 = y1.max(c.bottom());
+        }
+        let pad = 80.0;
+        let scale = ((avail.width() - pad * 2.0) / (x1 - x0)).min((avail.height() - pad * 2.0) / (y1 - y0)).clamp(0.02, 1.0) * self.zoom;
+        let origin = avail.center() - Vec2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0) * scale;
+        let to_screen = |x: f32, y: f32| origin + Vec2::new(x, y) * scale;
+
+        painter.text(avail.left_top() + Vec2::new(16.0, 12.0), Align2::LEFT_TOP, "Drag screens to match your desk. Push the pointer across a glowing edge to use that device.", FontId::proportional(13.0), MUTED);
+
+        let online = |id: &str| id == me || peers.iter().any(|p| p.id == id && p.online);
+        let mut released: Option<(String, Pos2)> = None;
+        for c in &desk.cards {
+            let local = c.id == me;
+            let pos = self.drag_pos.get(&c.id).copied().unwrap_or_else(|| to_screen(c.x, c.y));
+            let rect = Rect::from_min_size(pos, Vec2::new(c.w, c.h) * scale);
+            let id = ui.id().with(("card", &c.id));
+            let r = ui.interact(rect, id, Sense::click_and_drag());
+            if r.drag_started() {
+                if let Some(p) = r.interact_pointer_pos() {
+                    self.drag = Some((c.id.clone(), p - rect.min));
+                }
+            }
+            if r.dragged() {
+                if let (Some((did, off)), Some(p)) = (&self.drag, r.interact_pointer_pos()) {
+                    if did == &c.id {
+                        self.drag_pos.insert(c.id.clone(), p - *off);
+                    }
+                }
+            }
+            if r.drag_stopped() {
+                if let Some(p) = self.drag_pos.get(&c.id) {
+                    released = Some((c.id.clone(), *p));
+                }
+                self.drag = None;
+            }
+            if r.clicked() {
+                self.selected = Some(c.id.clone());
+            }
+            let peer = peers.iter().find(|p| p.id == c.id);
+            let is_online = online(&c.id);
+            let fill = if local { LOCAL } else if is_online { CARD } else { CARD_OFF };
+            let sel = self.selected.as_deref() == Some(&c.id);
+            painter.rect(rect, CornerRadius::same(8), fill, Stroke::new(if sel { 3.0_f32 } else { 1.0 }, if sel { Color32::WHITE } else { Color32::from_white_alpha(40) }), StrokeKind::Inside);
+            let (title, kind) = if local { (format!("{} (this device)", self.engine.node.name()), self.engine.node.kind()) } else { (peer.map(|p| p.name.clone()).unwrap_or_else(|| "Device".into()), peer.map(|p| p.kind).unwrap_or(DeviceKind::Linux)) };
+            let text_color = Color32::WHITE;
+            painter.text(rect.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, format!("{} {}", kind_icon(kind), title), FontId::proportional(14.0), text_color);
+            let sub = match c.role {
+                Role::Own if local => "Your keyboard & mouse".to_string(),
+                Role::Own => if is_online { "Side by side".into() } else { "Offline".into() },
+                Role::SecondScreen => format!("Second screen of {}", if c.host == me { "this PC".into() } else { name(&peers, &c.host) }),
+                Role::Mirror => format!("Mirrors {}", if c.host == me { "this PC".into() } else { name(&peers, &c.host) }),
+            };
+            painter.text(rect.center() + Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, sub, FontId::proportional(11.5), text_color.gamma_multiply(0.8));
+        }
+        // Live shared edges of this device.
+        for (edge, a, b, _) in desk.shared_edges(&me, &|id| online(id) && id != me) {
+            if let Some(c) = desk.card(&me) {
+                let r = Rect::from_min_max(to_screen(c.x, c.y), to_screen(c.right(), c.bottom()));
+                let (p, q) = match edge {
+                    Edge::Left => (Pos2::new(r.left(), r.top() + a * r.height()), Pos2::new(r.left(), r.top() + b * r.height())),
+                    Edge::Right => (Pos2::new(r.right(), r.top() + a * r.height()), Pos2::new(r.right(), r.top() + b * r.height())),
+                    Edge::Top => (Pos2::new(r.left() + a * r.width(), r.top()), Pos2::new(r.left() + b * r.width(), r.top())),
+                    Edge::Bottom => (Pos2::new(r.left() + a * r.width(), r.bottom()), Pos2::new(r.left() + b * r.width(), r.bottom())),
+                };
+                painter.line_segment([p, q], Stroke::new(5.0_f32, CYAN.gamma_multiply(0.8)));
+            }
+        }
+
+        if let Some((id, p)) = released {
+            let x = (p.x - origin.x) / scale;
+            let y = (p.y - origin.y) / scale;
+            self.drag_pos.remove(&id);
+            self.engine.node.update_desk(|d| {
+                if let Some(c) = d.card_mut(&id) {
+                    c.x = x;
+                    c.y = y;
+                }
+                d.snap(&id);
+                true
+            });
+        }
+        if resp.clicked() {
+            self.selected = None;
+        }
+        // Zoom controls.
+        let zr = Rect::from_min_size(avail.right_bottom() - Vec2::new(130.0, 44.0), Vec2::new(120.0, 34.0));
+        ui.put(zr, |ui: &mut egui::Ui| {
+            ui.horizontal(|ui| {
+                if ui.button(ic::MINUS).clicked() {
+                    self.zoom = (self.zoom / 1.2).max(0.3);
+                }
+                if ui.button("Fit").clicked() {
+                    self.zoom = 1.0;
+                }
+                if ui.button(ic::PLUS).clicked() {
+                    self.zoom = (self.zoom * 1.2).min(4.0);
+                }
+            })
+            .response
+        });
+    }
+
+    // ---------------------------------------------------------------- devices page
+
+    /// Left column: this PC, who is using it right now, and every paired device.
+    fn device_list(&mut self, ctx: &egui::Context) {
+        let (peers, watchers) = {
+            let s = self.engine.state.lock();
+            (s.peers.clone(), s.watchers.iter().map(|(k, v)| (k.clone(), *v)).collect::<Vec<_>>())
+        };
+        if self.selected.as_ref().is_none_or(|s| !peers.iter().any(|p| &p.id == s)) {
+            self.selected = peers.iter().find(|p| p.online).or(peers.first()).map(|p| p.id.clone());
+        }
+        egui::SidePanel::left("devices").resizable(false).exact_width(270.0).frame(egui::Frame::new().fill(PANEL).inner_margin(14)).show(ctx, |ui| {
+            ui.label(RichText::new(format!("{} {}", kind_icon(self.engine.node.kind()), self.engine.node.name())).size(16.0).strong());
+            ui.label(RichText::new("This PC").color(MUTED));
+            for (w, control) in &watchers {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} {} {}", ic::BROADCAST, name(&peers, w), if *control { "controls this screen" } else { "views this screen" })).color(CYAN));
+                    if ui.small_button("Stop").clicked() {
+                        self.engine.stop_sharing_with(w);
+                    }
+                });
+            }
+            ui.add_space(14.0);
+            ui.label(RichText::new("Your devices").strong());
+            ui.add_space(4.0);
+            for p in &peers {
+                let sel = self.selected.as_deref() == Some(&p.id);
+                let fill = if sel { CARD } else { TILE };
+                let resp = egui::Frame::new().fill(fill).corner_radius(10).inner_margin(10).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(format!("{} {}", kind_icon(p.kind), p.name)).size(15.0).color(Color32::WHITE));
+                    let status = if p.online { RichText::new("online").color(Color32::LIGHT_GREEN) } else { RichText::new("offline").color(MUTED) };
+                    ui.label(status.small());
+                });
+                if ui.interact(resp.response.rect, ui.id().with(("dev", &p.id)), Sense::click()).clicked() {
+                    self.selected = Some(p.id.clone());
+                    self.page = Page::Devices;
+                }
+                ui.add_space(6.0);
+            }
+            ui.add_space(8.0);
+            if ui.add(egui::Button::new(RichText::new(format!("{}  Add device", ic::PLUS)).strong()).min_size(Vec2::new(240.0, 34.0))).clicked() {
+                self.pair_open = true;
+                self.engine.node.scan();
+            }
+        });
+    }
+
+    /// Main area: everything you can do with the selected device, as six tiles.
+    fn device_page(&mut self, ui: &mut egui::Ui) {
+        let peer = self.selected.as_ref().and_then(|s| self.engine.state.lock().peers.iter().find(|p| &p.id == s).cloned());
+        let Some(p) = peer else {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Welcome to Trinix Ultra").size(26.0).color(GOLD));
+                ui.add_space(8.0);
+                ui.label(RichText::new("Pair your tablet, phone or another PC to share screens, keyboard & mouse, clipboard, files and sound.").color(MUTED));
+                ui.add_space(16.0);
+                if ui.add(egui::Button::new(RichText::new(format!("{}  Add your first device", ic::PLUS)).size(17.0)).min_size(Vec2::new(260.0, 44.0))).clicked() {
+                    self.pair_open = true;
+                    self.engine.node.scan();
+                }
+            });
+            return;
+        };
+        let me = self.engine.node.id();
+        let (card, viewing, sending, playing, wanted) = {
+            let s = self.engine.state.lock();
+            (
+                s.desk.card(&p.id).cloned(),
+                s.viewers.contains_key(&p.id),
+                s.sending.iter().filter(|(_, x)| x == &p.id).map(|(a, _)| *a).collect::<Vec<_>>(),
+                s.playing.iter().filter(|(x, _)| x == &p.id).map(|(_, a)| *a).collect::<Vec<_>>(),
+                s.wanted.iter().filter(|(x, _)| x == &p.id).map(|(_, a)| *a).collect::<Vec<_>>(),
+            )
+        };
+        let caps = p.info.as_ref().map(|i| i.caps.clone()).unwrap_or_default();
+        let role = card.as_ref().map(|c| c.role).unwrap_or_default();
+        let host_is_me = card.as_ref().is_some_and(|c| c.host == me);
+        let touching = !self.engine.node.desk().shared_edges(&p.id, &|_| true).is_empty();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("{} {}", kind_icon(p.kind), p.name)).size(24.0).strong());
+                    ui.label(RichText::new(if p.online { "Online · choose how to use it" } else { "Offline · open Trinix Ultra on it and keep it on the same Wi-Fi" }).color(if p.online { Color32::LIGHT_GREEN } else { MUTED }));
+                });
+            });
+            ui.add_space(14.0);
+            let w = ((ui.available_width() - 36.0 - 24.0) / 3.0).clamp(170.0, 320.0);
+            let mut clicked: Option<u8> = None;
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                egui::Grid::new("tiles").num_columns(3).spacing([12.0, 12.0]).show(ui, |ui| {
+                    let tiles: [(u8, bool, bool, &str, &str, &str); 6] = [
+                        (0, role == Role::Own && touching, true, ic::ARROWS_LEFT_RIGHT, "Side by side", "Push your mouse across the screen edge to use it. Clipboard follows."),
+                        (1, role == Role::SecondScreen && host_is_me, p.kind == DeviceKind::Android || caps.screen, ic::SPLIT_HORIZONTAL, "Second screen", "Extend this PC's desktop onto it. Touch it to control."),
+                        (2, viewing, caps.screen, ic::MONITOR_PLAY, "Remote view", "See and control its screen in a window here, with its sound."),
+                        (3, role == Role::Mirror && host_is_me, true, ic::SCREENCAST, "Cast my screen", "Show this PC's screen on it. Touch it to control this PC."),
+                        (4, playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic), caps.audio_out.contains(&AudioSource::Mic), ic::MICROPHONE, "Wireless mic", "Use its microphone as this PC's microphone."),
+                        (5, sending.contains(&AudioSource::System), caps.audio_play, ic::SPEAKER_HIGH, "Speaker", "Play this PC's sound on it."),
+                    ];
+                    for (i, (id, active, supported, icon, title, desc)) in tiles.iter().enumerate() {
+                        if tile(ui, w, *active, p.online && *supported, icon, title, desc) {
+                            clicked = Some(*id);
+                        }
+                        if i % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+            match clicked {
+                Some(0) => {
+                    self.engine.set_role(&p.id, Role::Own, "");
+                    self.place_beside(&p.id);
+                }
+                Some(1) => {
+                    if role == Role::SecondScreen && host_is_me {
+                        self.engine.set_role(&p.id, Role::Own, "");
+                    } else {
+                        self.engine.set_role(&p.id, Role::SecondScreen, &me);
+                    }
+                }
+                Some(2) => {
+                    if !viewing {
+                        self.engine.view(&p.id, true, false, false);
+                    }
+                    self.page = Page::Viewer(p.id.clone());
+                }
+                Some(3) => {
+                    if role == Role::Mirror && host_is_me {
+                        self.engine.set_role(&p.id, Role::Own, "");
+                    } else {
+                        self.engine.set_role(&p.id, Role::Mirror, &me);
+                    }
+                }
+                Some(4) => {
+                    let on = !(playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic));
+                    self.engine.request_audio(&p.id, AudioSource::Mic, on);
+                }
+                Some(5) => {
+                    let on = !sending.contains(&AudioSource::System);
+                    self.engine.send_audio(&p.id, AudioSource::System, on);
+                }
+                _ => {}
+            }
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                if ui.add_enabled(p.online && caps.files, egui::Button::new(RichText::new(format!("{}  Send files…", ic::UPLOAD_SIMPLE)).size(15.0)).min_size(Vec2::new(180.0, 36.0))).clicked() {
+                    let engine = self.engine.clone();
+                    let peer = p.id.clone();
+                    std::thread::spawn(move || {
+                        if let Some(files) = rfd::FileDialog::new().set_title("Send files").pick_files() {
+                            engine.send_files(&peer, files);
+                        }
+                    });
+                }
+                if ui.add(egui::Button::new(RichText::new(format!("{}  Received files", ic::FOLDER_OPEN)).size(15.0)).min_size(Vec2::new(180.0, 36.0))).clicked() {
+                    let _ = std::fs::create_dir_all(self.engine.downloads_dir());
+                    open_path(self.engine.downloads_dir());
+                }
+                if ui.add(egui::Button::new(RichText::new(format!("{}  Arrange screens", ic::ARROWS_OUT_CARDINAL)).size(15.0)).min_size(Vec2::new(180.0, 36.0))).clicked() {
+                    self.page = Page::Arrange;
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.label(RichText::new("Clipboard follows your mouse automatically. Ctrl+Alt+Backspace always brings keyboard and mouse back to this PC.").color(MUTED));
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    ui.collapsing("More options", |ui| {
+                        ui.label(RichText::new("Sound").strong());
+                        let mut v = wanted.contains(&AudioSource::System);
+                        if caps.audio_out.contains(&AudioSource::System) && ui.checkbox(&mut v, "Play its sound here").changed() {
+                            self.engine.request_audio(&p.id, AudioSource::System, v);
+                        }
+                        let mut v = sending.contains(&AudioSource::Mic);
+                        if caps.audio_play && ui.checkbox(&mut v, "Send this PC's microphone to it").changed() {
+                            self.engine.send_audio(&p.id, AudioSource::Mic, v);
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("What it may do on this PC").strong());
+                        let mut perms = p.perms.clone();
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            ui.label("Control this PC:");
+                            for (c, l) in [(Consent::Always, "Always"), (Consent::Ask, "Ask"), (Consent::Never, "Never")] {
+                                changed |= ui.selectable_value(&mut perms.control, c, l).changed();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("View this screen:");
+                            for (c, l) in [(Consent::Always, "Always"), (Consent::Ask, "Ask"), (Consent::Never, "Never")] {
+                                changed |= ui.selectable_value(&mut perms.view, c, l).changed();
+                            }
+                        });
+                        changed |= ui.checkbox(&mut perms.clipboard, "Share clipboard").changed();
+                        changed |= ui.checkbox(&mut perms.files, "Accept files").changed();
+                        changed |= ui.checkbox(&mut perms.audio, "Share sound and microphone").changed();
+                        if changed {
+                            self.engine.node.set_permissions(&p.id, perms);
+                        }
+                        ui.add_space(8.0);
+                        if ui.button(RichText::new("Forget this device").color(Color32::LIGHT_RED)).clicked() {
+                            self.engine.node.forget(&p.id);
+                            self.selected = None;
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    /// Put a device next to this one if it touches nothing.
+    fn place_beside(&self, id: &str) {
+        let me = self.engine.node.id();
+        let desk = self.engine.node.desk();
+        if !desk.shared_edges(id, &|_| true).is_empty() {
+            return;
+        }
+        let Some(mine) = desk.card(&me).cloned() else { return };
+        self.engine.node.update_desk(|d| {
+            let Some(c) = d.card_mut(id) else { return false };
+            c.x = mine.right();
+            c.y = mine.y + (mine.h - c.h) / 2.0;
+            true
+        });
+    }
+
+    // ---------------------------------------------------------------- viewer
+
+    fn viewer(&mut self, ui: &mut egui::Ui, peer: &str) {
+        let ctx = ui.ctx().clone();
+        let (status, control, fps, w, h, has, by_role) = {
+            let mut s = self.engine.state.lock();
+            let Some(v) = s.viewers.get_mut(peer) else {
+                drop(s);
+                self.page = Page::Devices;
+                return;
+            };
+            if v.fresh {
+                if let Some(pic) = &v.picture {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([pic.w, pic.h], &pic.rgba);
+                    match self.textures.get_mut(peer) {
+                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                        None => {
+                            self.textures.insert(peer.to_string(), ctx.load_texture(format!("v-{peer}"), img, egui::TextureOptions::LINEAR));
+                        }
+                    }
+                }
+                v.fresh = false;
+            }
+            (v.status.clone(), v.control, v.fps, v.picture.as_ref().map(|p| p.w).unwrap_or(0), v.picture.as_ref().map(|p| p.h).unwrap_or(0), v.picture.is_some(), v.by_role)
+        };
+        let peers = self.engine.state.lock().peers.clone();
+        if !self.fullscreen {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(RichText::new(name(&peers, peer)).strong());
+                ui.label(RichText::new(format!("{status} · {fps:.0} fps")).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !by_role && ui.button(format!("{}  Stop", ic::STOP)).clicked() {
+                        self.engine.stop_view(peer);
+                        self.page = Page::Devices;
+                    }
+                    if ui.button(format!("{}  Full screen", ic::CORNERS_OUT)).clicked() {
+                        self.fullscreen = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                    }
+                });
+            });
+        }
+        if self.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::F11) || (i.key_pressed(egui::Key::Escape) && i.modifiers.shift)) {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        let avail = ui.available_rect_before_wrap();
+        if !has {
+            ui.painter().text(avail.center(), Align2::CENTER_CENTER, &status, FontId::proportional(16.0), MUTED);
+            return;
+        }
+        let scale = (avail.width() / w as f32).min(avail.height() / h as f32);
+        let rect = Rect::from_center_size(avail.center(), Vec2::new(w as f32, h as f32) * scale);
+        if let Some(t) = self.textures.get(peer) {
+            ui.painter().image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        let resp = ui.interact(rect, ui.id().with("viewer"), Sense::click_and_drag());
+        let hovered = resp.hovered() || resp.dragged();
+        if self.fullscreen {
+            ui.painter().text(avail.left_top() + Vec2::new(8.0, 8.0), Align2::LEFT_TOP, "Shift+Esc or F11 leaves full screen", FontId::proportional(11.0), MUTED.gamma_multiply(0.5));
+        }
+        self.engine.set_window_focus(peer, control && hovered);
+        if !control || !hovered {
+            return;
+        }
+        // Forward input.
+        let events = ctx.input(|i| i.events.clone());
+        let mods = ctx.input(|i| i.modifiers);
+        for (was, now, code) in [(self.viewer_mods.ctrl, mods.ctrl, keys::KEY_LEFTCTRL), (self.viewer_mods.shift, mods.shift, keys::KEY_LEFTSHIFT), (self.viewer_mods.alt, mods.alt, keys::KEY_LEFTALT)] {
+            if was != now {
+                self.engine.viewer_input(peer, InputEvent::Key { c: code, d: now });
+            }
+        }
+        self.viewer_mods = mods;
+        for ev in events {
+            match ev {
+                egui::Event::PointerMoved(p) if rect.contains(p) => {
+                    let n = ((p.x - rect.left()) / rect.width(), (p.y - rect.top()) / rect.height());
+                    if self.last_abs != Some(n) {
+                        self.last_abs = Some(n);
+                        self.engine.viewer_input(peer, InputEvent::Abs { x: n.0, y: n.1 });
+                    }
+                }
+                egui::Event::PointerButton { pos, button, pressed, .. } if rect.contains(pos) || !pressed => {
+                    let b = match button {
+                        egui::PointerButton::Primary => MouseButton::Left,
+                        egui::PointerButton::Secondary => MouseButton::Right,
+                        egui::PointerButton::Middle => MouseButton::Middle,
+                        egui::PointerButton::Extra1 => MouseButton::Back,
+                        egui::PointerButton::Extra2 => MouseButton::Forward,
+                    };
+                    self.engine.viewer_input(peer, InputEvent::Button { b, d: pressed });
+                }
+                egui::Event::MouseWheel { unit, delta, .. } => {
+                    let (dx, dy) = match unit {
+                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => (delta.x, delta.y),
+                        egui::MouseWheelUnit::Point => (delta.x / 50.0, delta.y / 50.0),
+                    };
+                    self.engine.viewer_input(peer, InputEvent::Wheel { dx: -dx, dy });
+                }
+                egui::Event::Key { key, pressed, repeat, .. } => {
+                    if let Some(c) = keys::evdev_from_egui(key) {
+                        if !repeat || pressed {
+                            self.engine.viewer_input(peer, InputEvent::Key { c, d: pressed });
+                            if repeat {
+                                self.engine.viewer_input(peer, InputEvent::Key { c, d: false });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- dialogs
+
+    fn pair_dialog(&mut self, ctx: &egui::Context) {
+        if !self.pair_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Add a device").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).default_width(620.0).show(ctx, |ui| {
+            ui.columns(2, |cols| {
+                let ui = &mut cols[0];
+                ui.label(RichText::new("Show a code here").strong());
+                ui.label(RichText::new("Type it (or scan the QR) on the other device.").color(MUTED));
+                if self.pair_code.is_none() || self.engine.node.pairing_code().is_none() {
+                    if ui.button("Show pairing code").clicked() {
+                        let code = self.engine.node.open_pairing();
+                        let uri = self.engine.node.pairing_uri(&code);
+                        self.pair_qr = qr_texture(ctx, &uri);
+                        self.pair_code = Some(code);
+                    }
+                } else if let Some(code) = &self.pair_code {
+                    ui.label(RichText::new(format!("{} {}", &code[..3], &code[3..])).size(34.0).strong().color(GOLD));
+                    if let Some(t) = &self.pair_qr {
+                        ui.image((t.id(), Vec2::splat(170.0)));
+                    }
+                    let ip = txu_core::node::local_ipv4().map(|i| i.to_string()).unwrap_or_default();
+                    ui.label(RichText::new(format!("This device: {ip}")).color(MUTED));
+                    ui.label(RichText::new("Valid for 3 minutes.").small().color(MUTED));
+                }
+                let ui = &mut cols[1];
+                ui.label(RichText::new("Enter a code from another device").strong());
+                let nearby = self.engine.state.lock().nearby.clone();
+                if nearby.is_empty() {
+                    ui.label(RichText::new("Looking for devices on this network…").color(MUTED));
+                }
+                for n in &nearby {
+                    if ui.selectable_label(self.pair_addr == n.addr, format!("{} {} · {}", kind_icon(n.kind), n.name, n.addr)).clicked() {
+                        self.pair_addr = n.addr.clone();
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Address");
+                    ui.add(egui::TextEdit::singleline(&mut self.pair_addr).hint_text("192.168.1.20").desired_width(160.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Code");
+                    ui.add(egui::TextEdit::singleline(&mut self.pair_input).hint_text("6 digits").desired_width(100.0));
+                });
+                let code: String = self.pair_input.chars().filter(|c| c.is_ascii_digit()).collect();
+                if ui.add_enabled(code.len() == 6 && !self.pair_addr.trim().is_empty(), egui::Button::new("Pair")).clicked() {
+                    self.engine.state.lock().pair_result = None;
+                    self.engine.node.pair(self.pair_addr.trim(), &code);
+                }
+                if ui.small_button("Search again").clicked() {
+                    self.engine.node.scan();
+                }
+                if let Some((ok, msg)) = self.engine.state.lock().pair_result.clone() {
+                    ui.label(RichText::new(msg).color(if ok { Color32::LIGHT_GREEN } else { Color32::LIGHT_RED }));
+                }
+            });
+        });
+        if !open {
+            self.pair_open = false;
+            self.engine.node.close_pairing();
+            self.pair_code = None;
+            self.pair_input.clear();
+            self.engine.state.lock().pair_result = None;
+        }
+        if self.engine.state.lock().pair_result.as_ref().is_some_and(|r| r.0) && self.pair_code.is_none() {
+            // Paired from this side: keep the dialog open to show success.
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    fn settings_dialog(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Device name");
+                ui.text_edit_singleline(&mut self.name_edit);
+                if ui.button("Save").clicked() && !self.name_edit.trim().is_empty() {
+                    self.engine.node.set_name(self.name_edit.trim().to_string());
+                    crate::save_name(self.name_edit.trim());
+                }
+            });
+            ui.label(format!("Device ID {}", self.engine.node.id()));
+            ui.label(format!("Listening on TCP {} · discovery UDP {}", self.engine.node.port(), txu_core::DISCOVERY_PORT));
+            ui.separator();
+            let kvm = self.engine.state.lock().kvm_status.clone();
+            ui.label(format!("Keyboard & mouse sharing: {}", if kvm.is_empty() { "waiting for a device beside this screen" } else { &kvm }));
+            if ui.button("Retry keyboard & mouse sharing").clicked() {
+                self.engine.retry_edges();
+            }
+            if ui.button("Open received files").clicked() {
+                let _ = std::fs::create_dir_all(self.engine.downloads_dir());
+                open_path(self.engine.downloads_dir());
+            }
+        });
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
+    fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.engine.state.lock().prompts.front().cloned() else { return };
+        let peers = self.engine.state.lock().peers.clone();
+        let who = name(&peers, &p.peer);
+        egui::Window::new("Allow?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| match p.kind {
+            PromptKind::View { control, extend } => {
+                let what = if extend { "use this PC as an extended display" } else if control { "view and control this screen" } else { "view this screen" };
+                ui.label(RichText::new(format!("{who} wants to {what}.")).size(16.0));
+                ui.horizontal(|ui| {
+                    if ui.button("Allow").clicked() {
+                        self.engine.answer(true, control);
+                    }
+                    if control && ui.button("View only").clicked() {
+                        self.engine.answer(true, false);
+                    }
+                    if ui.button("Deny").clicked() {
+                        self.engine.answer(false, false);
+                    }
+                });
+            }
+            PromptKind::Control => {
+                if ui.button("OK").clicked() {
+                    self.engine.answer(true, true);
+                }
+            }
+        });
+    }
+}
+
+/// A big mode tile: icon, title, one-line description; highlighted while on.
+fn tile(ui: &mut egui::Ui, w: f32, active: bool, enabled: bool, icon: &str, title: &str, desc: &str) -> bool {
+    let size = Vec2::new(w, 118.0);
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let hovered = enabled && resp.hovered();
+    let fill = if active { CARD } else if hovered { TILE_HOVER } else { TILE };
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(14), if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(if active { 2.0_f32 } else { 1.0 }, if active { GOLD } else { Color32::from_white_alpha(25) }), StrokeKind::Inside);
+    let tc = if enabled { Color32::WHITE } else { MUTED };
+    p.text(rect.left_top() + Vec2::new(16.0, 12.0), Align2::LEFT_TOP, icon, FontId::proportional(28.0), if active { GOLD } else { tc });
+    p.text(rect.left_top() + Vec2::new(16.0, 50.0), Align2::LEFT_TOP, title, FontId::proportional(17.0), tc);
+    if active {
+        let pill = Rect::from_min_size(rect.right_top() + Vec2::new(-52.0, 14.0), Vec2::new(38.0, 20.0));
+        p.rect_filled(pill, CornerRadius::same(10), GOLD);
+        p.text(pill.center(), Align2::CENTER_CENTER, "ON", FontId::proportional(11.5), Color32::from_rgb(20, 20, 20));
+    }
+    let galley = p.layout(desc.to_string(), FontId::proportional(12.0), if enabled { MUTED } else { MUTED.gamma_multiply(0.6) }, w - 32.0);
+    p.galley(rect.left_top() + Vec2::new(16.0, 76.0), galley, MUTED);
+    resp.on_hover_text(if enabled { desc } else { "Not available for this device right now" }).clicked()
+}
+
+fn name(peers: &[PeerStatus], id: &str) -> String {
+    peers.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| txu_core::short_id(id))
+}
+
+fn short_path(p: &str) -> String {
+    match dirs::home_dir() {
+        Some(h) => p.replacen(&h.display().to_string(), "~", 1),
+        None => p.to_string(),
+    }
+}
+
+fn qr_texture(ctx: &egui::Context, text: &str) -> Option<TextureHandle> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let w = code.width();
+    let quiet = 2;
+    let size = w + quiet * 2;
+    let mut img = egui::ColorImage::new([size, size], Color32::WHITE);
+    for y in 0..w {
+        for x in 0..w {
+            if code[(x, y)] == qrcode::Color::Dark {
+                img[(x + quiet, y + quiet)] = Color32::BLACK;
+            }
+        }
+    }
+    Some(ctx.load_texture("pair-qr", img, egui::TextureOptions::NEAREST))
+}
+
+pub fn open_path(p: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
+}

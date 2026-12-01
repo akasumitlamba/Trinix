@@ -1,2 +1,7 @@
-[resolver]
-incompatible-rust-versions = "fallback"
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+[env]
+# openh264 is C++: link its runtime statically into the Windows exe
+# (scripts/dev-env.sh adds the MinGW library path and static link flags).
+CXXSTDLIB_x86_64_pc_windows_gnu = "static=stdc++"
