@@ -9,7 +9,7 @@ use txu_core::{AudioSource, Caps, Consent, DeviceKind, Edge, InputEvent, LocalIn
 use egui_phosphor::regular as ic;
 
 use crate::{
-    engine::{Engine, Focus, PromptKind},
+    engine::{Engine, PromptKind},
     keys,
 };
 
@@ -57,6 +57,9 @@ pub struct App {
     started: Instant,
     shot_requested: bool,
     logo: Option<TextureHandle>,
+    xmark: Option<TextureHandle>,
+    editing_name: bool,
+    name_focus_set: bool,
     minimized_once: bool,
     has_virtual_display: bool,
     mic_ready: bool,
@@ -104,6 +107,12 @@ impl App {
                 cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR)
             }),
             minimized_once: false,
+            editing_name: false,
+            name_focus_set: false,
+            xmark: image::load_from_memory(include_bytes!("../../../assets/x-mark.png")).ok().map(|i| {
+                let i = i.to_rgba8();
+                cc.egui_ctx.load_texture("xmark", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR)
+            }),
             has_virtual_display: crate::platform::has_virtual_display(),
             mic_ready: crate::platform::audio::virtual_mic_ready(),
             vd_installing: false,
@@ -300,9 +309,7 @@ impl eframe::App for App {
         if !self.fullscreen {
             self.top_bar(ctx);
             self.bottom_bar(ctx);
-            if self.page == Page::Devices {
-                self.device_list(ctx);
-            }
+            self.device_list(ctx);
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| match self.page.clone() {
             Page::Devices => self.device_page(ui),
@@ -319,25 +326,63 @@ impl App {
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::symmetric(14, 10))).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if let Some(l) = &self.logo {
-                    ui.image((l.id(), Vec2::splat(28.0)));
+                // Wordmark on a white pill: "Trini" + the Trinix X mark + " Ultra".
+                egui::Frame::new().fill(Color32::WHITE).corner_radius(10).inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new("Trini").size(21.0).strong().color(Color32::from_rgb(22, 22, 22)));
+                        if let Some(x) = &self.xmark {
+                            ui.add_space(1.0);
+                            ui.image((x.id(), Vec2::splat(18.0)));
+                        }
+                        ui.label(RichText::new(" Ultra").size(21.0).color(Color32::from_rgb(80, 80, 80)));
+                    });
+                });
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space(14.0);
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 26.0), Sense::hover());
+                ui.painter().rect_filled(sep_rect, CornerRadius::ZERO, Color32::from_white_alpha(40));
+                ui.add_space(10.0);
+                // This device, as a small chip.
+                egui::Frame::new().fill(TILE).corner_radius(14).inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(kind_icon(self.engine.node.kind())).size(15.0).color(Color32::WHITE));
+                        ui.label(RichText::new("This device").size(13.0).color(MUTED));
+                        if self.editing_name {
+                            let r = ui.add(egui::TextEdit::singleline(&mut self.name_edit).desired_width(170.0).char_limit(48));
+                            if !r.has_focus() && !self.name_focus_set {
+                                r.request_focus();
+                                self.name_focus_set = true;
+                            }
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            if (ui.small_button(ic::CHECK).on_hover_text("Save").clicked() || enter) && !self.name_edit.trim().is_empty() {
+                                let n = self.name_edit.trim().to_string();
+                                self.engine.node.set_name(n.clone());
+                                crate::save_name(&n);
+                                self.editing_name = false;
+                            } else if esc || ui.small_button(ic::X).on_hover_text("Cancel").clicked() {
+                                self.editing_name = false;
+                            }
+                        } else {
+                            ui.label(RichText::new(self.engine.node.name()).size(14.5).strong().color(Color32::WHITE));
+                        }
+                    });
+                });
+                if !self.editing_name {
+                    // Just the pencil, outside the chip.
+                    let pencil = egui::Button::new(RichText::new(ic::PENCIL_SIMPLE).size(16.0).color(MUTED)).frame(false);
+                    if ui.add(pencil).on_hover_text("Rename this device").clicked() {
+                        self.name_edit = self.engine.node.name();
+                        self.editing_name = true;
+                        self.name_focus_set = false;
+                    }
                 }
-                ui.label(RichText::new("Trinix Ultra").size(20.0).strong().color(GOLD));
                 ui.add_space(12.0);
                 let state = self.engine.state.lock();
-                let focus = match &state.focus {
-                    Some(Focus::Edge(p)) => format!("{}  Keyboard & mouse on {}", ic::MOUSE, name(&state.peers, p)),
-                    Some(Focus::Window(p)) => format!("{}  Keyboard & mouse in {} window", ic::MOUSE, name(&state.peers, p)),
-                    _ => format!("{}  Keyboard & mouse on this PC", ic::MOUSE),
-                };
                 let kvm = state.kvm_status.clone();
                 let tabs: Vec<(String, String)> = state.viewers.keys().map(|k| (k.clone(), name(&state.peers, k))).collect();
                 drop(state);
-                ui.label(RichText::new(focus).color(CYAN)).on_hover_text("Where your keyboard and mouse are working. Ctrl+Alt+Backspace brings them home.");
-                ui.add_space(12.0);
-                if ui.selectable_label(self.page == Page::Devices, format!("{}  Devices", ic::SQUARES_FOUR)).clicked() {
-                    self.page = Page::Devices;
-                }
                 for (id, n) in tabs {
                     if ui.selectable_label(self.page == Page::Viewer(id.clone()), format!("{}  {n}", ic::MONITOR_PLAY)).clicked() {
                         self.page = Page::Viewer(id);
@@ -525,8 +570,6 @@ impl App {
             self.selected = peers.iter().find(|p| p.online).or(peers.first()).map(|p| p.id.clone());
         }
         egui::SidePanel::left("devices").resizable(false).exact_width(270.0).frame(egui::Frame::new().fill(PANEL).inner_margin(14)).show(ctx, |ui| {
-            ui.label(RichText::new(format!("{} {}", kind_icon(self.engine.node.kind()), self.engine.node.name())).size(16.0).strong());
-            ui.label(RichText::new("This PC").color(MUTED));
             for (w, control) in &watchers {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{} {} {}", ic::BROADCAST, name(&peers, w), if *control { "controls this screen" } else { "views this screen" })).color(CYAN));
@@ -535,8 +578,7 @@ impl App {
                     }
                 });
             }
-            ui.add_space(14.0);
-            ui.label(RichText::new("Your devices").strong());
+            ui.label(RichText::new("Your devices").size(15.0).strong());
             ui.add_space(4.0);
             for p in &peers {
                 let sel = self.selected.as_deref() == Some(&p.id);
