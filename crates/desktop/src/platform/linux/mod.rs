@@ -132,6 +132,87 @@ impl Drop for ScreenSource {
     }
 }
 
+pub fn install_virtual_display() -> Result<()> {
+    Ok(())
+}
+
+/// Command-line tools the audio features use (normally installed with PipeWire).
+pub fn missing_dependencies() -> Vec<String> {
+    let have = |c: &str| std::process::Command::new("sh").args(["-c", &format!("command -v {c}")]).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let mut m = vec![];
+    if !have("pw-record") || !have("pw-play") {
+        m.push("pipewire-bin".to_string());
+    }
+    if !have("pactl") {
+        m.push("pulseaudio-utils".to_string());
+    }
+    m
+}
+
+/// One click: install the missing packages with the system's admin prompt.
+pub fn install_dependencies() -> Result<()> {
+    let pkgs = missing_dependencies();
+    if pkgs.is_empty() {
+        return Ok(());
+    }
+    let (mgr, args): (&str, Vec<&str>) = if std::path::Path::new("/usr/bin/apt-get").exists() {
+        ("apt-get", vec!["install", "-y"])
+    } else if std::path::Path::new("/usr/bin/dnf").exists() {
+        ("dnf", vec!["install", "-y"])
+    } else if std::path::Path::new("/usr/bin/pacman").exists() {
+        ("pacman", vec!["-S", "--noconfirm"])
+    } else {
+        return Err(anyhow::anyhow!("Install these packages with your package manager: {}", pkgs.join(" ")));
+    };
+    // Package names on Fedora/Arch: pipewire-utils / pipewire + libpulse.
+    let names: Vec<String> = pkgs
+        .iter()
+        .map(|p| match (mgr, p.as_str()) {
+            ("dnf", "pipewire-bin") => "pipewire-utils".into(),
+            ("dnf", "pulseaudio-utils") => "pulseaudio-utils".into(),
+            ("pacman", "pipewire-bin") => "pipewire".into(),
+            ("pacman", "pulseaudio-utils") => "libpulse".into(),
+            _ => p.clone(),
+        })
+        .collect();
+    let status = std::process::Command::new("pkexec").arg(mgr).args(&args).args(&names).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("Installation was cancelled"))
+    }
+}
+
+/// Register a desktop entry + icon for this app (when not installed from a package),
+/// so the taskbar shows the Trinix Ultra icon instead of a generic one.
+pub fn register_desktop_entry(icons: &[(u32, &[u8])]) {
+    if std::path::Path::new("/usr/share/applications/trinix-ultra.desktop").exists() {
+        return;
+    }
+    let (Some(data), Ok(exe)) = (dirs::data_dir(), std::env::current_exe()) else { return };
+    for (size, png) in icons {
+        let dir = data.join(format!("icons/hicolor/{size}x{size}/apps"));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("trinix-ultra.png"), png);
+    }
+    let apps = data.join("applications");
+    let _ = std::fs::create_dir_all(&apps);
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Trinix Ultra\nComment=Share screens, keyboard, mouse, clipboard, files and sound\nExec=\"{}\"\nIcon=trinix-ultra\nTerminal=false\nCategories=Network;RemoteAccess;Utility;\nStartupWMClass=trinix-ultra\n",
+        exe.display()
+    );
+    let path = apps.join("trinix-ultra.desktop");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.as_str()) {
+        let _ = std::fs::write(&path, entry);
+        let _ = std::process::Command::new("update-desktop-database").arg(&apps).status();
+    }
+}
+
+/// KDE/GNOME create virtual monitors through the screen-cast portal.
+pub fn has_virtual_display() -> bool {
+    true
+}
+
 pub fn device_name() -> String {
     hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "Linux PC".into())
 }

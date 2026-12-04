@@ -35,7 +35,6 @@ public final class MainActivity extends Activity {
         TextView t = Ui.title(this, "Trinix Ultra");
         t.setTextColor(Ui.GOLD);
         head.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(Ui.button(this, R.drawable.ic_arrange, "Arrange", false, v -> startActivity(new Intent(this, ArrangeActivity.class))));
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
         gap.setMargins(Ui.dp(this, 8), 0, 0, 0);
         head.addView(Ui.button(this, R.drawable.ic_add, "Add device", true, v -> startActivity(new Intent(this, PairActivity.class))), gap);

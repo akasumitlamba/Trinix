@@ -217,7 +217,7 @@ public final class Hub {
         JSONObject me = card(Core.id);
         String role = me == null ? "own" : me.optString("role", "own");
         String host = me == null ? "" : me.optString("host", "");
-        boolean wantView = !"own".equals(role) && !host.isEmpty() && online(host);
+        boolean wantView = !"own".equals(role) && !host.isEmpty() && online(host) && perms(host).optBoolean("project", true);
         String current = roleViewer;
         if (current != null && (!wantView || !current.equals(host))) {
             roleViewer = null;

@@ -58,6 +58,16 @@ pub struct App {
     shot_requested: bool,
     logo: Option<TextureHandle>,
     minimized_once: bool,
+    has_virtual_display: bool,
+    mic_ready: bool,
+    vd_installing: bool,
+    vd_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    missing_deps: Vec<String>,
+    deps_installing: bool,
+    deps_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    mic_installing: bool,
+    mic_install_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    opened_casts: std::collections::HashSet<String>,
 }
 
 impl App {
@@ -94,6 +104,16 @@ impl App {
                 cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR)
             }),
             minimized_once: false,
+            has_virtual_display: crate::platform::has_virtual_display(),
+            mic_ready: crate::platform::audio::virtual_mic_ready(),
+            vd_installing: false,
+            vd_done: Default::default(),
+            missing_deps: crate::platform::missing_dependencies(),
+            deps_installing: false,
+            deps_done: Default::default(),
+            mic_installing: false,
+            mic_install_done: Default::default(),
+            opened_casts: Default::default(),
         }
     }
 
@@ -176,6 +196,7 @@ pub fn local_info(w: u32, h: u32, density: f32) -> LocalInfo {
             audio_out: vec![AudioSource::System, AudioSource::Mic],
             audio_play: true,
             virtual_mic: cfg!(target_os = "linux"),
+            virtual_display: crate::platform::has_virtual_display(),
         },
     }
 }
@@ -227,6 +248,46 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.report_screen(ctx);
         self.debug_screenshot(ctx);
+        if self.vd_done.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.vd_installing = false;
+            self.has_virtual_display = crate::platform::has_virtual_display();
+        }
+        if self.deps_done.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.deps_installing = false;
+            self.missing_deps = crate::platform::missing_dependencies();
+        }
+        if !self.missing_deps.is_empty() && !self.fullscreen {
+            egui::TopBottomPanel::top("deps").frame(egui::Frame::new().fill(Color32::from_rgb(60, 45, 20)).inner_margin(egui::Margin::symmetric(14, 8))).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}  Sound features need: {}", ic::WARNING_CIRCLE, self.missing_deps.join(", "))).color(Color32::WHITE));
+                    let label = if self.deps_installing { "Installing…" } else { "Install (one click)" };
+                    if ui.add_enabled(!self.deps_installing, egui::Button::new(label)).clicked() {
+                        self.deps_installing = true;
+                        let engine = self.engine.clone();
+                        let flag = self.deps_done.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = crate::platform::install_dependencies() {
+                                engine.toast(format!("{e:#}"));
+                            }
+                            flag.store(true, std::sync::atomic::Ordering::Release);
+                        });
+                    }
+                });
+            });
+        }
+        if self.mic_install_done.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            self.mic_installing = false;
+            self.mic_ready = crate::platform::audio::virtual_mic_ready();
+        }
+        // A device started showing its screen here: open it.
+        let cast_in: Vec<String> = self.engine.state.lock().viewers.iter().filter(|(_, v)| v.by_role).map(|(k, _)| k.clone()).collect();
+        for p in &cast_in {
+            if !self.opened_casts.contains(p) {
+                self.opened_casts.insert(p.clone());
+                self.page = Page::Viewer(p.clone());
+            }
+        }
+        self.opened_casts.retain(|p| cast_in.contains(p));
         if !self.minimized_once {
             self.minimized_once = true;
             if std::env::args().any(|a| a == "--minimized") {
@@ -276,9 +337,6 @@ impl App {
                 ui.add_space(12.0);
                 if ui.selectable_label(self.page == Page::Devices, format!("{}  Devices", ic::SQUARES_FOUR)).clicked() {
                     self.page = Page::Devices;
-                }
-                if ui.selectable_label(self.page == Page::Arrange, format!("{}  Arrange screens", ic::ARROWS_OUT_CARDINAL)).clicked() {
-                    self.page = Page::Arrange;
                 }
                 for (id, n) in tabs {
                     if ui.selectable_label(self.page == Page::Viewer(id.clone()), format!("{}  {n}", ic::MONITOR_PLAY)).clicked() {
@@ -531,7 +589,7 @@ impl App {
             return;
         };
         let me = self.engine.node.id();
-        let (card, viewing, sending, playing, wanted) = {
+        let (card, _viewing, sending, playing, wanted) = {
             let s = self.engine.state.lock();
             (
                 s.desk.card(&p.id).cloned(),
@@ -543,7 +601,7 @@ impl App {
         };
         let caps = p.info.as_ref().map(|i| i.caps.clone()).unwrap_or_default();
         let role = card.as_ref().map(|c| c.role).unwrap_or_default();
-        let host_is_me = card.as_ref().is_some_and(|c| c.host == me);
+        let _ = &me;
         let touching = !self.engine.node.desk().shared_edges(&p.id, &|_| true).is_empty();
 
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -563,75 +621,171 @@ impl App {
                 });
             });
             ui.add_space(14.0);
-            let w = ((ui.available_width() - 36.0 - 24.0) / 3.0).clamp(170.0, 320.0);
-            let mut clicked: Option<u8> = None;
+            let w = (ui.available_width() - 36.0).clamp(320.0, 980.0);
             let live = p.online && !p.paused;
-            let edge_on = role == Role::Own && card.as_ref().is_some_and(|c| c.edge);
-            let second_on = role == Role::SecondScreen && host_is_me;
-            let cast_on = role == Role::Mirror && host_is_me;
-            let mic_on = playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic);
-            let speaker_on = sending.contains(&AudioSource::System);
-            let sound_in_on = wanted.contains(&AudioSource::System) || playing.contains(&AudioSource::System);
-            let mic_out_on = sending.contains(&AudioSource::Mic);
-            let is_pc = p.kind != DeviceKind::Android;
-            // (id, on, available, why-not, icon, title, description)
             let off_reason = if p.paused { "Connection is switched off" } else { "Device is offline" };
-            let mut tiles: Vec<(u8, bool, Result<(), &str>, &str, &str, &str)> = vec![
-                (0, edge_on, if !live { Err(off_reason) } else if second_on { Err("Turn off Second screen first") } else if cast_on { Err("Turn off Cast my screen first") } else { Ok(()) }, ic::ARROWS_LEFT_RIGHT, "Side by side", if touching { "Push your mouse across the shared edge to use it. Clipboard follows." } else { "Turning it on places it beside this screen." }),
-                (1, second_on, if !live { Err(off_reason) } else if !(p.kind == DeviceKind::Android || caps.screen) { Err("Not supported by this device") } else if cast_on { Err("Turn off Cast my screen first") } else { Ok(()) }, ic::SPLIT_HORIZONTAL, "Second screen", "Extend this PC's desktop onto it. Touch it to control."),
-                (2, viewing, if !live { Err(off_reason) } else if !caps.screen { Err("This device can't share its screen") } else { Ok(()) }, ic::MONITOR_PLAY, "Remote view", "See and control its screen in a window here, with its sound."),
-                (3, cast_on, if !live { Err(off_reason) } else if second_on { Err("Turn off Second screen first") } else { Ok(()) }, ic::SCREENCAST, "Cast my screen", "Show this PC's screen on it. Touch it to control this PC."),
-                (4, mic_on, if !live { Err(off_reason) } else if !caps.audio_out.contains(&AudioSource::Mic) { Err("This device has no microphone to share") } else { Ok(()) }, ic::MICROPHONE, "Wireless mic", "Its microphone appears here as \"Trinix Ultra Microphone\" in every app."),
-                (5, speaker_on, if !live { Err(off_reason) } else if !caps.audio_play { Err("This device can't play sound") } else if sound_in_on { Err("Turn off Its sound here first (it would echo)") } else { Ok(()) }, ic::SPEAKER_HIGH, "Speaker", "Play this PC's sound on it (this PC's speakers go quiet)."),
-                (6, sound_in_on, if !live { Err(off_reason) } else if !caps.audio_out.contains(&AudioSource::System) { Err("This device can't send its sound") } else if speaker_on { Err("Turn off Speaker first (it would echo)") } else { Ok(()) }, ic::HEADPHONES, "Its sound here", "Play its sound on this PC's speakers."),
-            ];
-            if is_pc {
-                tiles.push((7, mic_out_on, if !live { Err(off_reason) } else { Ok(()) }, ic::MICROPHONE_STAGE, "My mic there", "This PC's microphone becomes a microphone on it."));
+            let name = p.name.clone();
+            let is_pc = p.kind != DeviceKind::Android;
+            let shown_here = role_here_from(&self.engine, &p.id);
+            let edge_on = card.as_ref().is_some_and(|c| c.edge) && role == Role::Own;
+            let use_mic = playing.contains(&AudioSource::Mic) || wanted.contains(&AudioSource::Mic);
+            let lend_mic = sending.contains(&AudioSource::Mic);
+            let my_sound = sending.contains(&AudioSource::System);
+            let its_sound = wanted.contains(&AudioSource::System) || playing.contains(&AudioSource::System);
+            let clip_on = p.perms.clipboard;
+            let io_on = edge_on || use_mic || lend_mic || my_sound || its_sound;
+            let casting = self.engine.casting_to(&p.id);
+
+            // 1. Share controls & sound
+            let reason1 = (!live).then_some(off_reason);
+            if section(ui, w, ic::ARROWS_LEFT_RIGHT, "Share controls & sound", "Keyboard, mouse, clipboard, microphone and speakers, in both directions.", io_on, reason1) {
+                if io_on {
+                    self.engine.set_io(&p.id, false);
+                    for (src, here) in [(AudioSource::Mic, true), (AudioSource::System, true)] {
+                        if here {
+                            self.engine.request_audio(&p.id, src, false);
+                        }
+                    }
+                    self.engine.send_audio(&p.id, AudioSource::Mic, false);
+                    self.engine.send_audio(&p.id, AudioSource::System, false);
+                } else {
+                    self.engine.set_role(&p.id, Role::Own, "");
+                    self.engine.set_io(&p.id, true);
+                    self.place_beside(&p.id);
+                    if !p.perms.clipboard {
+                        let mut perms = p.perms.clone();
+                        perms.clipboard = true;
+                        self.engine.node.set_permissions(&p.id, perms);
+                    }
+                }
             }
-            ui.horizontal(|ui| {
-                ui.add_space(18.0);
-                egui::Grid::new("tiles").num_columns(3).spacing([12.0, 12.0]).show(ui, |ui| {
-                    for (i, (id, on, avail, icon, title, desc)) in tiles.iter().enumerate() {
-                        let shown = match avail { Ok(()) => *desc, Err(why) => *why };
-                        if tile(ui, w, *on, avail.is_ok(), icon, title, shown) {
-                            clicked = Some(*id);
+            if io_on && live {
+                ui.horizontal(|ui| {
+                    ui.add_space(44.0);
+                    ui.vertical(|ui| {
+                        let rows: Vec<(u8, &str, String, bool, Option<&str>)> = vec![
+                            (0, "Keyboard & mouse", if touching { format!("Move the pointer across the edge you share with {name} (Arrange screens). Works both ways.") } else { "Turning it on places it beside this screen.".into() }, edge_on, casting.then_some("Not while this screen is shown on it")),
+                            (1, "Clipboard", "Copy on one device, paste on the other. Follows the pointer.".into(), clip_on, None),
+                            (2, "Use its microphone", format!("Appears here as \"{}\" in Teams, OBS and every app.", crate::platform::audio::MIC_NAME), use_mic, if !caps.audio_out.contains(&AudioSource::Mic) { Some("It has no microphone to share") } else if !self.mic_ready { Some("Needs the virtual microphone driver: use Install below") } else { None }),
+                            (3, "Lend it my microphone", format!("This PC's microphone becomes a microphone on {name}."), lend_mic, (!is_pc).then_some("Phones and tablets can't use a remote microphone")),
+                            (4, "Play my sound on it", "This PC's speakers go quiet while it plays there.".into(), my_sound, if !caps.audio_play { Some("It can't play sound") } else if its_sound { Some("Turn off Play its sound here first (it would echo)") } else { None }),
+                            (5, "Play its sound here", format!("Hear {name} through this PC's speakers."), its_sound, if !caps.audio_out.contains(&AudioSource::System) { Some("It can't send its sound") } else if my_sound { Some("Turn off Play my sound on it first (it would echo)") } else { None }),
+                        ];
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            if ui.button(format!("{}  Arrange screens", ic::ARROWS_OUT_CARDINAL)).on_hover_text("Place the screens like they sit on your desk; the pointer crosses where they touch.").clicked() {
+                                self.page = Page::Arrange;
+                            }
+                        });
+                        if !self.mic_ready && caps.audio_out.contains(&AudioSource::Mic) {
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                let label = if self.mic_installing { "Installing… approve the Windows prompt" } else { "Install virtual microphone (one click)" };
+                                if ui.add_enabled(!self.mic_installing, egui::Button::new(format!("{}  {label}", ic::DOWNLOAD_SIMPLE))).clicked() {
+                                    self.mic_installing = true;
+                                    let engine = self.engine.clone();
+                                    let flag = self.mic_install_done.clone();
+                                    std::thread::spawn(move || {
+                                        match crate::platform::audio::install_virtual_mic() {
+                                            Ok(()) => engine.toast("Virtual microphone installed"),
+                                            Err(e) => engine.toast(format!("Virtual microphone: {e:#}")),
+                                        }
+                                        flag.store(true, std::sync::atomic::Ordering::Release);
+                                    });
+                                }
+                            });
                         }
-                        if i % 3 == 2 {
-                            ui.end_row();
+                        for (id, title, desc, on, why) in rows {
+                            if sub_row(ui, w - 26.0, title, &desc, on, why) {
+                                match id {
+                                    0 => {
+                                        self.engine.set_io(&p.id, !on);
+                                        if !on {
+                                            self.place_beside(&p.id);
+                                        }
+                                    }
+                                    1 => {
+                                        let mut perms = p.perms.clone();
+                                        perms.clipboard = !on;
+                                        self.engine.node.set_permissions(&p.id, perms);
+                                    }
+                                    2 => self.engine.request_audio(&p.id, AudioSource::Mic, !on),
+                                    3 => self.engine.send_audio(&p.id, AudioSource::Mic, !on),
+                                    4 => self.engine.send_audio(&p.id, AudioSource::System, !on),
+                                    _ => self.engine.request_audio(&p.id, AudioSource::System, !on),
+                                }
+                            }
                         }
+                    });
+                });
+            }
+            ui.add_space(10.0);
+
+            // 2. Show my screen on it
+            let cast_desc = if self.has_virtual_display {
+                format!("{name} becomes another display of this PC, listed in your display settings with its resolution. Choose Extend or Duplicate there. Touching {name} works like a touchscreen.")
+            } else {
+                format!("Mirrors this screen on {name}; touching {name} works like a touchscreen. To use it as a real extra monitor (extend), install a virtual display driver.")
+            };
+            let reason2 = if !live { Some(off_reason) } else if shown_here { Some("It is showing its screen here right now") } else { None };
+            if section(ui, w, ic::SCREENCAST, &format!("Show my screen on {name}"), &cast_desc, casting, reason2) {
+                self.engine.cast(&p.id, !casting);
+            }
+            if !self.has_virtual_display {
+                ui.horizontal(|ui| {
+                    ui.add_space(44.0);
+                    let label = if self.vd_installing { "Installing… approve the Windows prompt" } else { "Install virtual display (one click)" };
+                    if ui.add_enabled(!self.vd_installing, egui::Button::new(format!("{}  {label}", ic::DOWNLOAD_SIMPLE))).on_hover_text("Free, open-source Virtual Display Driver. Afterwards the other device shows up in Settings > Display.").clicked() {
+                        self.vd_installing = true;
+                        let engine = self.engine.clone();
+                        let flag = self.vd_done.clone();
+                        std::thread::spawn(move || {
+                            match crate::platform::install_virtual_display() {
+                                Ok(()) => engine.toast("Virtual display installed"),
+                                Err(e) => {
+                                    engine.toast(format!("Virtual display: {e:#}"));
+                                    open_url("https://github.com/VirtualDrivers/Virtual-Display-Driver/releases");
+                                }
+                            }
+                            flag.store(true, std::sync::atomic::Ordering::Release);
+                        });
                     }
                 });
-            });
-            match clicked {
-                Some(0) => {
-                    if edge_on {
-                        self.engine.set_edge(&p.id, false);
-                    } else {
-                        self.engine.set_role(&p.id, Role::Own, "");
-                        self.engine.set_edge(&p.id, true);
-                        self.place_beside(&p.id);
-                    }
+            }
+            ui.add_space(10.0);
+
+            // 3. Let it show its screen here
+            let mut allow = p.perms.project;
+            let reason3 = None;
+            let desc3 = if shown_here { format!("{name} is showing its screen here now.") } else { format!("When {name} shows its screen here, it opens in a window you can make full screen.") };
+            if section(ui, w, ic::MONITOR_PLAY, &format!("Let {name} show its screen here"), &desc3, allow, reason3) {
+                allow = !allow;
+                let mut perms = p.perms.clone();
+                perms.project = allow;
+                self.engine.node.set_permissions(&p.id, perms);
+                if !allow {
+                    self.engine.stop_view(&p.id);
                 }
-                Some(1) => self.engine.set_role(&p.id, if second_on { Role::Own } else { Role::SecondScreen }, if second_on { "" } else { &me }),
-                Some(2) => {
-                    if viewing {
-                        self.engine.stop_view(&p.id);
-                    } else {
-                        self.engine.view(&p.id, true, false, false);
+            }
+            if shown_here {
+                ui.horizontal(|ui| {
+                    ui.add_space(44.0);
+                    if ui.button(format!("{}  Open its screen", ic::MONITOR_PLAY)).clicked() {
                         self.page = Page::Viewer(p.id.clone());
                     }
-                }
-                Some(3) => self.engine.set_role(&p.id, if cast_on { Role::Own } else { Role::Mirror }, if cast_on { "" } else { &me }),
-                Some(4) => self.engine.request_audio(&p.id, AudioSource::Mic, !mic_on),
-                Some(5) => self.engine.send_audio(&p.id, AudioSource::System, !speaker_on),
-                Some(6) => self.engine.request_audio(&p.id, AudioSource::System, !sound_in_on),
-                Some(7) => self.engine.send_audio(&p.id, AudioSource::Mic, !mic_out_on),
-                _ => {}
+                });
             }
             ui.add_space(16.0);
+
+            // Files
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
-                if ui.add_enabled(p.online && caps.files, egui::Button::new(RichText::new(format!("{}  Send files…", ic::UPLOAD_SIMPLE)).size(15.0)).min_size(Vec2::new(180.0, 36.0))).clicked() {
+                ui.label(RichText::new(format!("{}  Files", ic::FILES)).size(16.0).strong());
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                if ui.add_enabled(live && caps.files, egui::Button::new(RichText::new(format!("{}  Send files…", ic::UPLOAD_SIMPLE)).size(15.0)).min_size(Vec2::new(170.0, 36.0))).clicked() {
                     let engine = self.engine.clone();
                     let peer = p.id.clone();
                     std::thread::spawn(move || {
@@ -640,18 +794,23 @@ impl App {
                         }
                     });
                 }
-                if ui.add(egui::Button::new(RichText::new(format!("{}  Received files", ic::FOLDER_OPEN)).size(15.0)).min_size(Vec2::new(180.0, 36.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(format!("{}  Received files", ic::FOLDER_OPEN)).size(15.0)).min_size(Vec2::new(170.0, 36.0))).clicked() {
                     let _ = std::fs::create_dir_all(self.engine.downloads_dir());
                     open_path(self.engine.downloads_dir());
                 }
-                if ui.add(egui::Button::new(RichText::new(format!("{}  Arrange screens", ic::ARROWS_OUT_CARDINAL)).size(15.0)).min_size(Vec2::new(180.0, 36.0))).clicked() {
-                    self.page = Page::Arrange;
+                ui.add_space(12.0);
+                let mut acc = p.perms.files;
+                if toggle(ui, &mut acc).changed() {
+                    let mut perms = p.perms.clone();
+                    perms.files = acc;
+                    self.engine.node.set_permissions(&p.id, perms);
                 }
+                ui.label(RichText::new(format!("Accept files from {name}")).color(MUTED));
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
-                ui.label(RichText::new("Clipboard follows your mouse automatically. Ctrl+Alt+Backspace always brings keyboard and mouse back to this PC.").color(MUTED));
+                ui.label(RichText::new("Ctrl+Alt+Backspace always brings keyboard and mouse back to this PC.").color(MUTED));
             });
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -674,9 +833,6 @@ impl App {
                                 changed |= ui.selectable_value(&mut perms.view, c, l).changed();
                             }
                         });
-                        changed |= ui.checkbox(&mut perms.clipboard, "Share clipboard").changed();
-                        changed |= ui.checkbox(&mut perms.files, "Accept files").changed();
-                        changed |= ui.checkbox(&mut perms.audio, "Share sound and microphone").changed();
                         if changed {
                             self.engine.node.set_permissions(&p.id, perms);
                         }
@@ -1089,6 +1245,67 @@ fn tile(ui: &mut egui::Ui, w: f32, active: bool, enabled: bool, icon: &str, titl
     resp.on_hover_text(desc).clicked()
 }
 
+/// Wide section card with an on/off switch. Returns true when clicked.
+fn section(ui: &mut egui::Ui, w: f32, icon: &str, title: &str, desc: &str, on: bool, unavailable: Option<&str>) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.add_space(18.0);
+        let enabled = unavailable.is_none();
+        let galley_w = w - 140.0;
+        let desc_text = unavailable.unwrap_or(desc);
+        let galley = ui.painter().layout(desc_text.to_string(), FontId::proportional(12.5), MUTED, galley_w);
+        let h = 58.0 + galley.size().y;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), if enabled { Sense::click() } else { Sense::hover() });
+        let p = ui.painter();
+        let fill = if on { CARD } else if enabled && resp.hovered() { TILE_HOVER } else { TILE };
+        p.rect(rect, CornerRadius::same(14), fill, Stroke::new(1.0_f32, Color32::from_white_alpha(if on { 70 } else { 20 })), StrokeKind::Inside);
+        let tc = if enabled { Color32::WHITE } else { MUTED.gamma_multiply(0.7) };
+        p.text(rect.left_top() + Vec2::new(18.0, 16.0), Align2::LEFT_TOP, icon, FontId::proportional(26.0), tc);
+        p.text(rect.left_top() + Vec2::new(60.0, 16.0), Align2::LEFT_TOP, title, FontId::proportional(17.0), tc);
+        let col = if enabled { MUTED } else { Color32::from_rgb(200, 150, 90) };
+        let galley = p.layout(desc_text.to_string(), FontId::proportional(12.5), col, galley_w);
+        p.galley(rect.left_top() + Vec2::new(60.0, 42.0), galley, col);
+        draw_switch(p, Rect::from_min_size(Pos2::new(rect.right() - 64.0, rect.top() + 16.0), Vec2::new(46.0, 26.0)), on, enabled);
+        clicked = resp.clicked();
+    });
+    clicked
+}
+
+/// Sub-option row inside an expanded section.
+fn sub_row(ui: &mut egui::Ui, w: f32, title: &str, desc: &str, on: bool, unavailable: Option<&str>) -> bool {
+    let enabled = unavailable.is_none();
+    let text = unavailable.unwrap_or(desc);
+    let galley = ui.painter().layout(text.to_string(), FontId::proportional(12.0), MUTED, w - 110.0);
+    let h = 34.0 + galley.size().y;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    if enabled && resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(10), TILE);
+    }
+    let tc = if enabled { Color32::WHITE } else { MUTED.gamma_multiply(0.7) };
+    p.text(rect.left_top() + Vec2::new(14.0, 8.0), Align2::LEFT_TOP, title, FontId::proportional(15.0), tc);
+    let col = if enabled { MUTED } else { Color32::from_rgb(200, 150, 90) };
+    let galley = p.layout(text.to_string(), FontId::proportional(12.0), col, w - 110.0);
+    p.galley(rect.left_top() + Vec2::new(14.0, 28.0), galley, col);
+    draw_switch(p, Rect::from_min_size(Pos2::new(rect.right() - 60.0, rect.top() + 8.0), Vec2::new(42.0, 24.0)), on, enabled);
+    ui.add_space(2.0);
+    resp.clicked()
+}
+
+fn draw_switch(p: &egui::Painter, track: Rect, on: bool, enabled: bool) {
+    let on_col = if enabled { Color32::from_rgb(230, 230, 230) } else { Color32::from_rgb(90, 90, 90) };
+    p.rect_filled(track, CornerRadius::same((track.height() / 2.0) as u8), if on { on_col } else { Color32::from_rgb(60, 60, 60) });
+    let r = track.height() / 2.0 - 3.0;
+    let x = if on { track.right() - track.height() / 2.0 } else { track.left() + track.height() / 2.0 };
+    p.circle_filled(Pos2::new(x, track.center().y), r, if on { Color32::from_rgb(25, 25, 25) } else { Color32::from_rgb(170, 170, 170) });
+}
+
+/// Is `peer` currently showing its screen on this device?
+fn role_here_from(engine: &Engine, peer: &str) -> bool {
+    let me = engine.node.id();
+    engine.state.lock().desk.card(&me).is_some_and(|c| c.role != Role::Own && c.host == peer)
+}
+
 /// One large read-only digit box (pairing code display).
 fn digit_box(ui: &mut egui::Ui, d: &str) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(44.0, 56.0), Sense::hover());
@@ -1135,6 +1352,13 @@ fn qr_texture(ctx: &egui::Context, text: &str) -> Option<TextureHandle> {
         }
     }
     Some(ctx.load_texture("pair-qr", img, egui::TextureOptions::NEAREST))
+}
+
+pub fn open_url(url: &str) {
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
 }
 
 pub fn open_path(p: &std::path::Path) {

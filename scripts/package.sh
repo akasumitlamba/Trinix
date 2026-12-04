@@ -43,6 +43,7 @@ if [[ " $TARGETS " == *" windows "* ]]; then
   cp target/x86_64-pc-windows-gnu/release/trinix-ultra.exe "$W/Trinix Ultra.exe"
   cp LICENSE NOTICE "$W/"
   cp docs/WINDOWS.md "$W/README-Windows.md"
+  packaging/windows/fetch-vbcable.sh "$W"   # virtual microphone driver (official, hash-checked)
   (cd "$(dirname "$W")" && rm -f "$OLDPWD/dist/TrinixUltra-${VERSION}-Windows-Portable.zip" && python3 -m zipfile -c "$OLDPWD/dist/TrinixUltra-${VERSION}-Windows-Portable.zip" TrinixUltra)
   echo "Windows: dist/TrinixUltra-${VERSION}-Windows-Portable.zip"
   # Installer (NSIS: `sudo apt install nsis`, or unpacked by scripts/setup-windows-cross.sh)

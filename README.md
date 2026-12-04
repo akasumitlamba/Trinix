@@ -11,21 +11,21 @@ See [docs/DESIGN.md](docs/DESIGN.md) for how the two apps were merged.
 
 ## What you can do
 
-Pick a device and switch on what you want. Features are independent switches, so several can run at once. A switch that conflicts with one already on is greyed out and tells you why.
+Pick a device. Every device, PC, tablet or phone, offers the same three switches and files:
 
-| Switch | What happens |
+| Option | What it does |
 |---|---|
-| **Side by side** | Push your PC's mouse across the shared screen edge to use the other device. Typing goes with it and the clipboard follows. Ctrl+Alt+Backspace brings the mouse home. |
-| **Second screen** | A tablet (or another PC) becomes an extra monitor of your PC (KDE/GNOME virtual monitor). Multi-touch controls it. |
-| **Remote view** | See and control another device's screen in a window, with its sound. |
-| **Cast my screen / Mirror** | Show your PC's screen on the tablet. Touch controls the PC. |
-| **Wireless mic** | The tablet's microphone becomes "Trinix Ultra Microphone" on the PC, available in Teams, OBS and browsers. |
-| **Speaker / Its sound here** | Play the PC's sound on the device (PC speakers go quiet), or the device's sound on the PC. |
-| **My mic there** (PC ↔ PC) / **Send my sound** (tablet → PC) | The remaining sound directions. |
+| **Share controls & sound** | Keyboard and mouse cross the edge you share, in both directions, and the clipboard follows. Inside: *Use its microphone*, *Lend it my microphone*, *Play my sound on it*, *Play its sound here*, and **Arrange screens**. |
+| **Show my screen on ⟨device⟩** | Casts this screen to the other device, from PC to tablet or tablet to PC. With a virtual display (built into Linux/KDE; one-click driver install on Windows) the other device becomes a real monitor in your OS display settings, where you choose Extend or Duplicate. Touches on a tablet arrive as real touchscreen input. |
+| **Let ⟨device⟩ show its screen here** | Allow or block incoming casts. |
+| **Files** | *Send files…*, *Received files*, *Accept files from it*. Android: Share → Trinix Ultra. |
 
-Each device also has a **connection switch** in the device list, to disconnect it until you switch it back on. Everything you switch on is remembered and restored when the device reconnects.
+Each device has a **connection switch** in the device list. Pairing is the only confirmation, everything you switch on is remembered, and paired devices reconnect by themselves.
 
-Files: **Send files…** on the PC, or **Share → Trinix Ultra** on Android. Received files go to `Downloads/Trinix Ultra`.
+### Everything needed is included or one click away
+- **Windows:** the installer bundles the VB-CABLE virtual microphone (installs with one admin prompt). The virtual display driver installs from inside the app with one click.
+- **Linux:** the .deb pulls in PipeWire tools and portals. A portable copy offers a one-click install if anything is missing.
+- **Android:** everything is in the APK. **Finish setup** walks through the permissions.
 
 ## Platforms
 
@@ -45,9 +45,9 @@ Test status: [docs/TESTING.md](docs/TESTING.md).
 
 ## Install
 
-- **Linux:** `sudo apt install ./trinix-ultra_1.0.0_amd64.deb`, then start *Trinix Ultra* from the menu.
-- **Windows:** run `TrinixUltra-1.0.0-Windows-Setup.exe` (no admin needed), or use the portable zip (see [docs/WINDOWS.md](docs/WINDOWS.md)).
-- **Android:** install `TrinixUltra-1.0.0-Android.apk`, open it and tap **Finish setup**.
+- **Linux:** `sudo apt install ./trinix-ultra_1.1.0_amd64.deb`, then start *Trinix Ultra* from the menu.
+- **Windows:** run `TrinixUltra-1.1.0-Windows-Setup.exe` (no admin needed), or use the portable zip (see [docs/WINDOWS.md](docs/WINDOWS.md)).
+- **Android:** install `TrinixUltra-1.1.0-Android.apk`, open it and tap **Finish setup**.
 
 Then on the PC choose **Add device** (it shows a code and a QR code), and on the tablet **Add device → Scan QR code**, or type the 6 digits. Pairing is the only confirmation: afterwards paired devices connect by themselves (both apps start with the system). Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 

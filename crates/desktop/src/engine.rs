@@ -735,8 +735,10 @@ impl Engine {
             (s.desk.card(&me).cloned(), s.viewers.iter().map(|(k, v)| (k.clone(), v.by_role)).collect())
         };
         let Some(card) = card else { return };
+        let allowed = |host: &str| self.perms(host).project;
         let desired = match card.role {
             Role::Own => None,
+            Role::SecondScreen | Role::Mirror if !card.host.is_empty() && !allowed(&card.host) => None,
             Role::SecondScreen | Role::Mirror if !card.host.is_empty() && self.node.is_connected(&card.host) => Some((card.host.clone(), card.role == Role::SecondScreen)),
             _ => None,
         };
@@ -751,6 +753,44 @@ impl Engine {
                 self.view(&host, true, extend, true);
             }
         }
+    }
+
+    /// Cast this device's screen onto `peer`'s screen. Where a virtual display
+    /// can be created (Linux), the cast is a new monitor: the OS display
+    /// settings then decide extend or duplicate. Otherwise the screen is mirrored.
+    pub fn cast(&self, peer: &str, on: bool) {
+        let me = self.node.id();
+        let role = if !on {
+            Role::Own
+        } else if platform::has_virtual_display() {
+            Role::SecondScreen
+        } else {
+            Role::Mirror
+        };
+        self.set_role(peer, role, if on { &me } else { "" });
+    }
+
+    /// Is this device currently cast onto `peer`?
+    pub fn casting_to(&self, peer: &str) -> bool {
+        let me = self.node.id();
+        self.state.lock().desk.card(peer).is_some_and(|c| c.role != Role::Own && c.host == me)
+    }
+
+    /// I/O sharing: keyboard & mouse cross the shared edge in both directions.
+    pub fn set_io(&self, peer: &str, on: bool) {
+        let me = self.node.id();
+        self.node.update_desk(|d| {
+            let mut changed = false;
+            for id in [peer, me.as_str()] {
+                if let Some(c) = d.card_mut(id) {
+                    if c.edge != on {
+                        c.edge = on;
+                        changed = true;
+                    }
+                }
+            }
+            changed
+        });
     }
 
     /// Side by side (keyboard/mouse across the edge) on or off for a device.

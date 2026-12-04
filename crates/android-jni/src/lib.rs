@@ -53,6 +53,7 @@ fn android_caps() -> Caps {
         audio_out: vec![txu_core::AudioSource::System, txu_core::AudioSource::Mic],
         audio_play: true,
         virtual_mic: false,
+        virtual_display: false,
     }
 }
 

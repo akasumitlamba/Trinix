@@ -62,6 +62,13 @@ fn main() -> anyhow::Result<()> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
     ensure_autostart(&dir);
+    #[cfg(target_os = "linux")]
+    platform::register_desktop_entry(&[
+        (48, include_bytes!("../../../assets/icon-48.png")),
+        (96, include_bytes!("../../../assets/icon-96.png")),
+        (256, include_bytes!("../../../assets/icon-256.png")),
+        (512, include_bytes!("../../../assets/icon-512.png")),
+    ]);
     let name = arg("--name").or_else(|| std::fs::read_to_string(dir.join("name")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())).unwrap_or_else(platform::device_name);
     let mut cfg = NodeConfig::new(dir.clone(), name, DeviceKind::current());
     if let Some(p) = arg("--port").and_then(|p| p.parse().ok()) {

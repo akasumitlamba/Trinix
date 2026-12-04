@@ -176,6 +176,44 @@ final class Ui {
         return tile(c, icon, title, desc, on, enabled ? null : "Not available right now", l);
     }
 
+    /** Wide section card with a switch; dimmed with a reason when unavailable. */
+    static View section(Context c, int icon, String title, String desc, boolean on, String unavailable, View.OnClickListener l) {
+        boolean enabled = unavailable == null;
+        LinearLayout t = row(c);
+        t.setGravity(Gravity.TOP);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(on ? CARD : TILE); d.setCornerRadius(dp(c, 14));
+        d.setStroke(dp(c, 1), on ? 0x46FFFFFF : 0x14FFFFFF);
+        t.setBackground(d);
+        int p = dp(c, 16);
+        t.setPadding(p, p, p, p);
+        t.addView(image(c, icon, enabled ? Color.WHITE : MUTED, 28));
+        LinearLayout body = column(c);
+        body.setPadding(dp(c, 14), 0, dp(c, 10), 0);
+        TextView h = text(c, title, 17, enabled ? Color.WHITE : MUTED); h.setTypeface(Typeface.DEFAULT_BOLD);
+        body.addView(h);
+        body.addView(text(c, enabled ? desc : unavailable, 13, enabled ? MUTED : Color.rgb(200, 150, 90)));
+        t.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
+        t.addView(switchView(c, on, enabled));
+        if (enabled) t.setOnClickListener(l);
+        return t;
+    }
+
+    /** Sub-option row with a switch. */
+    static View subRow(Context c, String title, String desc, boolean on, String unavailable, View.OnClickListener l) {
+        boolean enabled = unavailable == null;
+        LinearLayout t = row(c);
+        int p = dp(c, 10);
+        t.setPadding(p, p, p, p);
+        LinearLayout body = column(c);
+        body.addView(text(c, title, 15.5f, enabled ? Color.WHITE : MUTED));
+        body.addView(text(c, enabled ? desc : unavailable, 12.5f, enabled ? MUTED : Color.rgb(200, 150, 90)));
+        t.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
+        t.addView(switchView(c, on, enabled));
+        if (enabled) t.setOnClickListener(l);
+        return t;
+    }
+
     /** Two tiles per row. */
     static LinearLayout tiles(Context c, View... views) {
         LinearLayout col = column(c);

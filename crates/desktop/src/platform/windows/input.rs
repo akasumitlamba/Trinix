@@ -18,6 +18,28 @@ use crate::keys::win::scancode;
 #[derive(Default)]
 pub struct Injector {
     held: Mutex<(BTreeSet<u32>, BTreeSet<u8>)>,
+    touch: Mutex<Touch>,
+}
+
+/// Real Windows touch input (InjectTouchInput): tablet fingers become touchscreen
+/// contacts, so Windows handles taps, swipes, pinch and press-and-hold itself.
+#[derive(Default)]
+struct Touch {
+    ready: Option<bool>,
+    /// Active contacts: id -> pixel position.
+    contacts: std::collections::BTreeMap<u32, (i32, i32)>,
+}
+
+fn contact(id: u32, x: i32, y: i32, flags: windows::Win32::UI::Input::Pointer::POINTER_FLAGS) -> windows::Win32::UI::Input::Pointer::POINTER_TOUCH_INFO {
+    use windows::Win32::{Foundation::{POINT, RECT}, UI::{Input::Pointer::{POINTER_INFO, POINTER_TOUCH_INFO}, WindowsAndMessaging::{PT_TOUCH, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_ORIENTATION, TOUCH_MASK_PRESSURE}}};
+    POINTER_TOUCH_INFO {
+        pointerInfo: POINTER_INFO { pointerType: PT_TOUCH, pointerId: id, pointerFlags: flags, ptPixelLocation: POINT { x, y }, ..Default::default() },
+        touchMask: TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE,
+        rcContact: RECT { left: x - 2, top: y - 2, right: x + 2, bottom: y + 2 },
+        orientation: 90,
+        pressure: 32000,
+        ..Default::default()
+    }
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
@@ -86,6 +108,7 @@ impl Injector {
                     send(&[key(u, true, false, false), key(u, true, true, false)]);
                 }
             }
+            InputEvent::Touch { id, ph, x, y } if self.touch_inject(id, ph, x, y, rect) => {}
             InputEvent::Touch { id, .. } if id != 0 => {}
             InputEvent::Touch { ph, x, y, .. } => {
                 let (ax, ay) = absolute(x, y, rect);
@@ -110,6 +133,64 @@ impl Injector {
                 }
             }
         }
+    }
+
+    /// Returns false if touch injection is unavailable (falls back to mouse emulation).
+    fn touch_inject(&self, id: u32, ph: TouchPhase, x: f32, y: f32, rect: Option<MonitorRect>) -> bool {
+        use windows::Win32::UI::Input::Pointer::*;
+        let mut t = self.touch.lock().unwrap();
+        if t.ready.is_none() {
+            t.ready = Some(unsafe { InitializeTouchInjection(10, TOUCH_FEEDBACK_DEFAULT) }.is_ok());
+        }
+        if t.ready != Some(true) {
+            return false;
+        }
+        let (px, py) = unsafe {
+            let (vx, vy, vw, vh) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            let (l, top, w, h) = rect.unwrap_or((vx, vy, vw, vh));
+            (l + (x.clamp(0.0, 1.0) * (w - 1) as f32) as i32, top + (y.clamp(0.0, 1.0) * (h - 1) as f32) as i32)
+        };
+        let id = id.min(9);
+        let down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        let held = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        // Every injection frame lists all fingers currently down.
+        let mut frame: Vec<POINTER_TOUCH_INFO> = vec![];
+        match ph {
+            TouchPhase::Down => {
+                for (&cid, &(cx, cy)) in t.contacts.iter().filter(|(c, _)| **c != id) {
+                    frame.push(contact(cid, cx, cy, held));
+                }
+                frame.push(contact(id, px, py, down));
+                t.contacts.insert(id, (px, py));
+            }
+            TouchPhase::Move => {
+                if !t.contacts.contains_key(&id) {
+                    return true;
+                }
+                t.contacts.insert(id, (px, py));
+                for (&cid, &(cx, cy)) in t.contacts.iter() {
+                    frame.push(contact(cid, cx, cy, held));
+                }
+            }
+            TouchPhase::Up | TouchPhase::Cancel => {
+                let Some((ox, oy)) = t.contacts.remove(&id) else { return true };
+                for (&cid, &(cx, cy)) in t.contacts.iter() {
+                    frame.push(contact(cid, cx, cy, held));
+                }
+                let mut flags = POINTER_FLAG_UP;
+                if ph == TouchPhase::Cancel {
+                    flags |= POINTER_FLAG_CANCELED;
+                }
+                frame.push(contact(id, ox, oy, flags));
+            }
+        }
+        if unsafe { InjectTouchInput(&frame) }.is_err() {
+            log::warn!("touch injection failed; using mouse emulation");
+            t.ready = Some(false);
+            t.contacts.clear();
+            return false;
+        }
+        true
     }
 
     fn button(&self, b: MouseButton, d: bool) {

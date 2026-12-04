@@ -1,6 +1,6 @@
 # Trinix Ultra — Product design (draft for review)
 
-Status: **implemented** (v1.0.0). This document records the design decisions; see TESTING.md for what is verified.
+Status: **implemented** (v1.1.0). This document records the design decisions; see TESTING.md for what is verified.
 
 ## 1. What the two apps really are
 

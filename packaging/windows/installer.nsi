@@ -41,6 +41,17 @@ Section "Install"
   File "${SRC}\LICENSE"
   File "${SRC}\NOTICE"
   File "${SRC}\README-Windows.md"
+  ; Virtual microphone driver (VB-CABLE): lets other devices' microphones appear in Windows apps.
+  SetOutPath "$INSTDIR\VB-CABLE"
+  File /r "${SRC}\VB-CABLE\*.*"
+  SetOutPath "$INSTDIR"
+  SetRegView 64
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\VBAudioVACMME" "ImagePath"
+  SetRegView lastused
+  StrCmp $0 "" 0 cable_done
+    DetailPrint "Installing the virtual microphone driver (VB-CABLE)..."
+    ExecShellWait "runas" "$INSTDIR\VB-CABLE\VBCABLE_Setup_x64.exe" "-i -h" SW_HIDE
+  cable_done:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\Trinix Ultra"
   CreateShortcut "$SMPROGRAMS\Trinix Ultra\Trinix Ultra.lnk" "$INSTDIR\Trinix Ultra.exe"
@@ -67,6 +78,8 @@ Section "Uninstall"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\README-Windows.md"
+  ; VB-CABLE itself stays installed (other apps may use it); remove its files only.
+  RMDir /r "$INSTDIR\VB-CABLE"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Trinix Ultra\Trinix Ultra.lnk"

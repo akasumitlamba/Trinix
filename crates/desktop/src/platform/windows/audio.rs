@@ -15,6 +15,29 @@ pub const CHANNELS: u8 = 2;
 
 pub fn cleanup() {}
 
+/// The virtual microphone driver (VB-CABLE) is installed.
+pub fn virtual_mic_ready() -> bool {
+    cpal::default_host().output_devices().map(|mut d| d.any(|d| d.name().map(|n| n.contains("CABLE Input")).unwrap_or(false))).unwrap_or(false)
+}
+
+/// Name apps show for the virtual microphone.
+pub const MIC_NAME: &str = "CABLE Output (VB-Audio Virtual Cable)";
+
+/// One click: run the bundled VB-CABLE setup (Windows asks for admin once).
+pub fn install_virtual_mic() -> Result<()> {
+    let dir = std::env::current_exe()?.parent().map(|p| p.join("VB-CABLE")).ok_or_else(|| anyhow!("app folder not found"))?;
+    let setup = dir.join("VBCABLE_Setup_x64.exe");
+    if !setup.exists() {
+        return Err(anyhow!("The driver files are missing next to the app; reinstall Trinix Ultra"));
+    }
+    let script = format!("Start-Process -Verb RunAs -Wait -FilePath '{}' -ArgumentList '-i','-h'", setup.display());
+    let status = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).status()?;
+    if !status.success() {
+        return Err(anyhow!("Installation was cancelled"));
+    }
+    Ok(())
+}
+
 /// cpal streams are not Send on Windows; keep them on their own thread.
 struct StreamThread {
     stop: Arc<Mutex<bool>>,
@@ -123,7 +146,7 @@ impl AudioPlayer {
             let device = if virtual_mic {
                 host.output_devices()?
                     .find(|d| d.name().map(|n| n.contains("CABLE Input")).unwrap_or(false))
-                    .ok_or_else(|| anyhow!("Install VB-CABLE (vb-audio.com/Cable) to use a remote microphone in Windows apps"))?
+                    .ok_or_else(|| anyhow!("The virtual microphone driver is not installed yet: switch the option on again and choose Install"))?
             } else {
                 host.default_output_device().context("no speakers found")?
             };

@@ -168,6 +168,10 @@ pub struct Caps {
     /// Can expose a received microphone as a system microphone.
     #[serde(default)]
     pub virtual_mic: bool,
+    /// Can create a virtual display when casting, so the OS display settings
+    /// decide extend or duplicate (Linux Wayland portals).
+    #[serde(default)]
+    pub virtual_display: bool,
 }
 
 /// Control messages (frame kind CTRL).

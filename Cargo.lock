@@ -3980,7 +3980,7 @@ dependencies = [
 
 [[package]]
 name = "trinix-ultra"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4020,7 +4020,7 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "txu-android"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "android_logger",
  "jni 0.21.1",
@@ -4031,7 +4031,7 @@ dependencies = [
 
 [[package]]
 name = "txu-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64",

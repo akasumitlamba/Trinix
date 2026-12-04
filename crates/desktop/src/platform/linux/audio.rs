@@ -146,6 +146,17 @@ fn create_virtual_mic() -> Result<Vec<u32>> {
     }
 }
 
+/// The virtual microphone needs no driver on Linux (PipeWire).
+pub fn virtual_mic_ready() -> bool {
+    true
+}
+
+pub const MIC_NAME: &str = "Trinix Ultra Microphone";
+
+pub fn install_virtual_mic() -> Result<()> {
+    Ok(())
+}
+
 /// Remove virtual-mic modules left behind by a previous run that was killed.
 pub fn cleanup() {
     let Ok(out) = Command::new("pactl").args(["list", "short", "modules"]).output() else { return };

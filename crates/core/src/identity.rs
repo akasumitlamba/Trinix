@@ -90,6 +90,9 @@ pub struct Permissions {
     pub files: bool,
     #[serde(default = "yes")]
     pub audio: bool,
+    /// May show (cast) its screen on this device's screen.
+    #[serde(default = "yes")]
+    pub project: bool,
 }
 fn always() -> Consent {
     Consent::Always
@@ -99,7 +102,7 @@ fn yes() -> bool {
 }
 impl Default for Permissions {
     fn default() -> Self {
-        Self { control: Consent::Always, view: Consent::Always, clipboard: true, files: true, audio: true }
+        Self { control: Consent::Always, view: Consent::Always, clipboard: true, files: true, audio: true, project: true }
     }
 }
 
