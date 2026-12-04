@@ -44,6 +44,7 @@ if [[ " $TARGETS " == *" windows "* ]]; then
   cp LICENSE NOTICE "$W/"
   cp docs/WINDOWS.md "$W/README-Windows.md"
   packaging/windows/fetch-vbcable.sh "$W"   # virtual microphone driver (official, hash-checked)
+  packaging/windows/fetch-virtual-display.sh "$W"   # virtual display driver files only (pinned, hash-checked)
   (cd "$(dirname "$W")" && rm -f "$OLDPWD/dist/TrinixUltra-${VERSION}-Windows-Portable.zip" && python3 -m zipfile -c "$OLDPWD/dist/TrinixUltra-${VERSION}-Windows-Portable.zip" TrinixUltra)
   echo "Windows: dist/TrinixUltra-${VERSION}-Windows-Portable.zip"
   # Installer (NSIS: `sudo apt install nsis`, or unpacked by scripts/setup-windows-cross.sh)

@@ -3,6 +3,7 @@
 //! Mirrors the API of the Linux module.
 
 pub mod audio;
+pub mod drivers;
 mod capture;
 mod hooks;
 mod input;
@@ -76,22 +77,10 @@ pub fn has_virtual_display() -> bool {
     capture::has_virtual_display()
 }
 
-/// One click: download the official Virtual Display Driver release and run its
-/// installer (Windows asks for admin once). Its monitor then shows in Settings > Display.
+/// One click: install the bundled, pinned virtual display driver (one admin prompt).
+/// No third-party app is installed; the monitor then shows in Settings > Display.
 pub fn install_virtual_display() -> Result<()> {
-    let script = r#"$ErrorActionPreference='Stop'
-$r=Invoke-RestMethod -Headers @{'User-Agent'='TrinixUltra'} https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest
-$a=$r.assets | Where-Object { $_.name -match '\.(exe|msi)$' -and $_.name -notmatch 'arm64' } | Select-Object -First 1
-if(-not $a){ exit 2 }
-$f=Join-Path $env:TEMP $a.name
-Invoke-WebRequest -UseBasicParsing -Headers @{'User-Agent'='TrinixUltra'} $a.browser_download_url -OutFile $f
-Start-Process -Verb RunAs -Wait -FilePath $f"#;
-    let status = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script]).status()?;
-    match status.code() {
-        Some(0) => Ok(()),
-        Some(2) => Err(anyhow!("No installer found in the latest driver release")),
-        _ => Err(anyhow!("Installation was cancelled or failed")),
-    }
+    drivers::run_elevated("--install-drivers display")
 }
 
 /// Everything this app needs on Windows is bundled or installable in-app.

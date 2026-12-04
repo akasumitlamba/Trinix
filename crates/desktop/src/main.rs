@@ -58,6 +58,17 @@ pub fn save_name(name: &str) {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        // Elevated helper runs used by the installer and the in-app install buttons.
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--install-drivers") {
+            std::process::exit(platform::drivers::install_drivers(args.get(i + 1).map(String::as_str).unwrap_or("all")));
+        }
+        if args.iter().any(|a| a == "--uninstall-drivers") {
+            std::process::exit(platform::drivers::uninstall_drivers());
+        }
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn")).init();
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;

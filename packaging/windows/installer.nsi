@@ -41,17 +41,16 @@ Section "Install"
   File "${SRC}\LICENSE"
   File "${SRC}\NOTICE"
   File "${SRC}\README-Windows.md"
-  ; Virtual microphone driver (VB-CABLE): lets other devices' microphones appear in Windows apps.
+  ; Drivers that ship with Trinix Ultra (no other apps):
+  ;  - VB-CABLE virtual microphone, so other devices' mics work in Windows apps
+  ;  - Virtual display (MttVDD), so a tablet can be a real extra monitor
   SetOutPath "$INSTDIR\VB-CABLE"
   File /r "${SRC}\VB-CABLE\*.*"
+  SetOutPath "$INSTDIR\VirtualDisplay"
+  File /r "${SRC}\VirtualDisplay\*.*"
   SetOutPath "$INSTDIR"
-  SetRegView 64
-  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\VBAudioVACMME" "ImagePath"
-  SetRegView lastused
-  StrCmp $0 "" 0 cable_done
-    DetailPrint "Installing the virtual microphone driver (VB-CABLE)..."
-    ExecShellWait "runas" "$INSTDIR\VB-CABLE\VBCABLE_Setup_x64.exe" "-i -h" SW_HIDE
-  cable_done:
+  DetailPrint "Installing the virtual microphone and display drivers (one Windows prompt)..."
+  ExecShellWait "runas" "$INSTDIR\Trinix Ultra.exe" "--install-drivers all" SW_HIDE
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\Trinix Ultra"
   CreateShortcut "$SMPROGRAMS\Trinix Ultra\Trinix Ultra.lnk" "$INSTDIR\Trinix Ultra.exe"
@@ -74,6 +73,9 @@ SectionEnd
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM "Trinix Ultra.exe"'
   Sleep 500
+  ; Remove the virtual display Trinix Ultra added (VB-CABLE stays: other apps may use it).
+  ExecShellWait "runas" "$INSTDIR\Trinix Ultra.exe" "--uninstall-drivers" SW_HIDE
+  RMDir /r "$INSTDIR\VirtualDisplay"
   Delete "$INSTDIR\Trinix Ultra.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"

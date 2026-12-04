@@ -15,5 +15,9 @@ Third-party components included in the builds:
   - rustls, ring, tokio, spake2 and other Rust crates under their own licenses
     (MIT / Apache-2.0 / ISC / BSD); see Cargo.lock for the exact list.
 
-Optional, not bundled: VB-CABLE (VB-Audio, donationware) to expose a remote
-microphone as a Windows microphone.
+Bundled with the Windows packages, unmodified, installed by Trinix Ultra itself:
+  - VB-CABLE (VB-Audio Software, donationware): virtual microphone. Official
+    package, pinned by SHA-256. https://vb-audio.com/Cable/
+  - Virtual Display Driver 26.12.3 (MttVDD, MIT): virtual monitor, driver files
+    only, pinned by SHA-256. https://github.com/VirtualDrivers/Virtual-Display-Driver
+No other applications are installed.

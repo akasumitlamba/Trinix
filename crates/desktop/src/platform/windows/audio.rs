@@ -23,19 +23,9 @@ pub fn virtual_mic_ready() -> bool {
 /// Name apps show for the virtual microphone.
 pub const MIC_NAME: &str = "CABLE Output (VB-Audio Virtual Cable)";
 
-/// One click: run the bundled VB-CABLE setup (Windows asks for admin once).
+/// One click: install the bundled VB-CABLE driver (one admin prompt).
 pub fn install_virtual_mic() -> Result<()> {
-    let dir = std::env::current_exe()?.parent().map(|p| p.join("VB-CABLE")).ok_or_else(|| anyhow!("app folder not found"))?;
-    let setup = dir.join("VBCABLE_Setup_x64.exe");
-    if !setup.exists() {
-        return Err(anyhow!("The driver files are missing next to the app; reinstall Trinix Ultra"));
-    }
-    let script = format!("Start-Process -Verb RunAs -Wait -FilePath '{}' -ArgumentList '-i','-h'", setup.display());
-    let status = std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).status()?;
-    if !status.success() {
-        return Err(anyhow!("Installation was cancelled"));
-    }
-    Ok(())
+    super::drivers::run_elevated("--install-drivers mic")
 }
 
 /// cpal streams are not Send on Windows; keep them on their own thread.

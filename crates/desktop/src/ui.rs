@@ -777,17 +777,14 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(44.0);
                     let label = if self.vd_installing { "Installing… approve the Windows prompt" } else { "Install virtual display (one click)" };
-                    if ui.add_enabled(!self.vd_installing, egui::Button::new(format!("{}  {label}", ic::DOWNLOAD_SIMPLE))).on_hover_text("Free, open-source Virtual Display Driver. Afterwards the other device shows up in Settings > Display.").clicked() {
+                    if ui.add_enabled(!self.vd_installing, egui::Button::new(format!("{}  {label}", ic::DOWNLOAD_SIMPLE))).on_hover_text("Installs a small signed display driver that comes with Trinix Ultra (no other apps). Afterwards the other device shows up in Settings > Display.").clicked() {
                         self.vd_installing = true;
                         let engine = self.engine.clone();
                         let flag = self.vd_done.clone();
                         std::thread::spawn(move || {
                             match crate::platform::install_virtual_display() {
                                 Ok(()) => engine.toast("Virtual display installed"),
-                                Err(e) => {
-                                    engine.toast(format!("Virtual display: {e:#}"));
-                                    open_url("https://github.com/VirtualDrivers/Virtual-Display-Driver/releases");
-                                }
+                                Err(e) => engine.toast(format!("Virtual display: {e:#}")),
                             }
                             flag.store(true, std::sync::atomic::Ordering::Release);
                         });
