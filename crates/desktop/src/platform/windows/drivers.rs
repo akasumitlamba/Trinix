@@ -48,7 +48,7 @@ pub fn install_drivers(which: &str) -> i32 {
     };
     let mut code = 0;
     if which == "all" || which == "display" {
-        if !super::capture::has_virtual_display() {
+        if !super::capture::virtual_display_installed() {
             match install_virtual_display_driver(&dir.join("VirtualDisplay")) {
                 Ok(true) => code = 3,
                 Ok(false) => {}

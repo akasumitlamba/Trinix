@@ -4,7 +4,7 @@
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2};
-use txu_core::{AudioSource, Caps, Consent, DeviceKind, Edge, InputEvent, LocalInfo, MouseButton, PeerStatus, Role};
+use txu_core::{AudioSource, Caps, Consent, DeviceKind, DisplayMode, Edge, InputEvent, LocalInfo, MouseButton, PeerStatus, Role};
 
 use egui_phosphor::regular as ic;
 
@@ -62,6 +62,7 @@ pub struct App {
     name_focus_set: bool,
     minimized_once: bool,
     has_virtual_display: bool,
+    modes: Vec<DisplayMode>,
     mic_ready: bool,
     vd_installing: bool,
     vd_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -114,6 +115,7 @@ impl App {
                 cc.egui_ctx.load_texture("xmark", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR)
             }),
             has_virtual_display: crate::platform::has_virtual_display(),
+            modes: display_modes(),
             mic_ready: crate::platform::audio::virtual_mic_ready(),
             vd_installing: false,
             vd_done: Default::default(),
@@ -191,6 +193,19 @@ impl App {
     }
 }
 
+/// Ways this PC can show its screen on another device.
+pub fn display_modes() -> Vec<DisplayMode> {
+    let mut m = vec![];
+    if crate::platform::has_virtual_display() {
+        m.push(DisplayMode::Extend);
+        if crate::platform::displays::can_only_other() {
+            m.push(DisplayMode::Only);
+        }
+    }
+    m.push(DisplayMode::Duplicate);
+    m
+}
+
 pub fn local_info(w: u32, h: u32, density: f32) -> LocalInfo {
     LocalInfo {
         w,
@@ -206,6 +221,7 @@ pub fn local_info(w: u32, h: u32, density: f32) -> LocalInfo {
             audio_play: true,
             virtual_mic: cfg!(target_os = "linux"),
             virtual_display: crate::platform::has_virtual_display(),
+            display_modes: display_modes(),
         },
     }
 }
@@ -260,6 +276,8 @@ impl eframe::App for App {
         if self.vd_done.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.vd_installing = false;
             self.has_virtual_display = crate::platform::has_virtual_display();
+            self.modes = display_modes();
+            self.info_sent = None; // tell the other devices about the new modes
         }
         if self.deps_done.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.deps_installing = false;
@@ -319,6 +337,7 @@ impl eframe::App for App {
         self.pair_dialog(ctx);
         self.settings_dialog(ctx);
         self.prompt_dialog(ctx);
+        self.display_dialog(ctx);
     }
 }
 
@@ -765,13 +784,18 @@ impl App {
 
             // 2. Show my screen on it
             let cast_desc = if self.has_virtual_display {
-                format!("{name} becomes another display of this PC, listed in your display settings with its resolution. Choose Extend or Duplicate there. Touching {name} works like a touchscreen.")
+                format!("Use {name} as a display of this PC: extend, duplicate, or only that screen. Touching {name} works like a touchscreen.")
             } else {
-                format!("Mirrors this screen on {name}; touching {name} works like a touchscreen. To use it as a real extra monitor (extend), install a virtual display driver.")
+                format!("Duplicates this screen on {name}; touching {name} works like a touchscreen. To extend onto it, install the virtual display below.")
             };
             let reason2 = if !live { Some(off_reason) } else if shown_here { Some("It is showing its screen here right now") } else { None };
             if section(ui, w, ic::SCREENCAST, &format!("Show my screen on {name}"), &cast_desc, casting, reason2) {
                 self.engine.cast(&p.id, !casting);
+            }
+            ui.add_space(4.0);
+            let mode = if casting { self.engine.display_mode(&p.id) } else { None };
+            if let Some(m) = mode_picker(ui, mode, &self.modes, reason2.is_none(), true) {
+                self.engine.set_display_mode(&p.id, m);
             }
             if !self.has_virtual_display {
                 ui.horizontal(|ui| {
@@ -804,6 +828,13 @@ impl App {
                 self.engine.node.set_permissions(&p.id, perms);
                 if !allow {
                     self.engine.stop_view(&p.id);
+                }
+            }
+            if live && allow && !caps.display_modes.is_empty() && !casting {
+                ui.add_space(4.0);
+                let mode = if shown_here { self.engine.state.lock().host_display.get(&p.id).copied() } else { None };
+                if let Some(m) = mode_picker(ui, mode, &caps.display_modes, true, false) {
+                    self.engine.ask_display_mode(&p.id, m);
                 }
             }
             if shown_here {
@@ -1233,6 +1264,30 @@ impl App {
         }
     }
 
+    /// "Second screen only" took effect: keep it, or the screens come back.
+    fn display_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.engine.state.lock().display_confirm.clone() else { return };
+        let left = c.until.saturating_duration_since(Instant::now()).as_secs() + 1;
+        let whose = if c.mine { "This PC's own screen is".to_string() } else { format!("The own screen of {} is", name(&self.engine.state.lock().peers, &c.peer)) };
+        egui::Window::new("Keep this display setup?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.label(RichText::new(format!("{whose} off. It comes back on in {left} s unless you keep this.")).size(15.0));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (label, keep) in [("Keep", true), ("Turn it back on", false)] {
+                    if ui.button(label).clicked() {
+                        if c.mine {
+                            self.engine.confirm_only(&c.peer, keep);
+                        } else {
+                            self.engine.node.send_ctrl(&c.peer, &txu_core::Ctrl::DisplayKeep { keep });
+                            self.engine.state.lock().display_confirm = None;
+                        }
+                    }
+                }
+            });
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
     fn prompt_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = self.engine.state.lock().prompts.front().cloned() else { return };
         let peers = self.engine.state.lock().peers.clone();
@@ -1308,6 +1363,32 @@ fn section(ui: &mut egui::Ui, w: f32, icon: &str, title: &str, desc: &str, on: b
         clicked = resp.clicked();
     });
     clicked
+}
+
+/// Extend / Duplicate / Second screen only. Returns the mode clicked.
+fn mode_picker(ui: &mut egui::Ui, current: Option<DisplayMode>, available: &[DisplayMode], enabled: bool, settings: bool) -> Option<DisplayMode> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(44.0);
+        for (m, icon, label, help) in [
+            (DisplayMode::Extend, ic::SPLIT_HORIZONTAL, "Extend", "An extra monitor next to the PC's own screen"),
+            (DisplayMode::Duplicate, ic::COPY, "Duplicate", "The same picture on both screens"),
+            (DisplayMode::Only, ic::MONITOR, "Second screen only", "The PC's own screen turns off. It comes back on when you stop, disconnect or close the app"),
+        ] {
+            let on = current == Some(m);
+            let supported = available.contains(&m);
+            let text = RichText::new(format!("{icon}  {label}")).color(if on { Color32::from_rgb(20, 20, 20) } else { Color32::WHITE });
+            let button = egui::Button::new(text).fill(if on { GOLD } else { TILE }).min_size(Vec2::new(120.0, 32.0));
+            let why = if m == DisplayMode::Only { "Needs KDE Plasma on Linux, or the virtual display on Windows" } else { "Needs the virtual display" };
+            if ui.add_enabled(enabled && supported, button).on_hover_text(help).on_disabled_hover_text(if supported { "Not available right now" } else { why }).clicked() && !on {
+                picked = Some(m);
+            }
+        }
+        if settings && ui.button(format!("{}  Display settings", ic::SLIDERS_HORIZONTAL)).on_hover_text("Resolution, position and scale in your system settings").clicked() {
+            crate::platform::displays::open_settings();
+        }
+    });
+    picked
 }
 
 /// Sub-option row inside an expanded section.

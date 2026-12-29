@@ -16,7 +16,7 @@ Pick a device. Every device, PC, tablet or phone, offers the same three switches
 | Option | What it does |
 |---|---|
 | **Share controls & sound** | Keyboard and mouse cross the edge you share, in both directions, and the clipboard follows. Inside: *Use its microphone*, *Lend it my microphone*, *Play my sound on it*, *Play its sound here*, and **Arrange screens**. |
-| **Show my screen on ⟨device⟩** | Casts this screen to the other device, from PC to tablet or tablet to PC. With a virtual display (built into Linux/KDE; one-click driver install on Windows) the other device becomes a real monitor in your OS display settings, where you choose Extend or Duplicate. Touches on a tablet arrive as real touchscreen input. |
+| **Show my screen on ⟨device⟩** | Casts this screen to the other device, from PC to tablet or tablet to PC. With a virtual display (built into Linux/KDE; one-click driver install on Windows) the other device becomes a real monitor. Pick **Extend**, **Duplicate** or **Second screen only** right there, on either device (*Second screen only* on Linux needs KDE Plasma). Touches on a tablet arrive as real touchscreen input. |
 | **Let ⟨device⟩ show its screen here** | Allow or block incoming casts. |
 | **Files** | *Send files…*, *Received files*, *Accept files from it*. Android: Share → Trinix Ultra. |
 
@@ -45,9 +45,9 @@ Test status: [docs/TESTING.md](docs/TESTING.md).
 
 ## Install
 
-- **Linux:** `sudo apt install ./trinix-ultra_1.1.0_amd64.deb`, then start *Trinix Ultra* from the menu.
-- **Windows:** run `TrinixUltra-1.1.0-Windows-Setup.exe` (no admin needed), or use the portable zip (see [docs/WINDOWS.md](docs/WINDOWS.md)).
-- **Android:** install `TrinixUltra-1.1.0-Android.apk`, open it and tap **Finish setup**.
+- **Linux:** `sudo apt install ./trinix-ultra_1.1.1_amd64.deb`, then start *Trinix Ultra* from the menu.
+- **Windows:** run `TrinixUltra-1.1.1-Windows-Setup.exe` (no admin needed), or use the portable zip (see [docs/WINDOWS.md](docs/WINDOWS.md)).
+- **Android:** install `TrinixUltra-1.1.1-Android.apk`, open it and tap **Finish setup**.
 
 Then on the PC choose **Add device** (it shows a code and a QR code), and on the tablet **Add device → Scan QR code**, or type the 6 digits. Pairing is the only confirmation: afterwards paired devices connect by themselves (both apps start with the system). Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 

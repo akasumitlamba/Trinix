@@ -26,7 +26,7 @@ Defined in `crates/core/src/proto.rs`; the Android app reads the same payloads (
 Send priorities: control/input first, then audio (oldest dropped), video (dropped until next keyframe), file chunks (sender waits). `file_done` is queued behind the file's chunks.
 
 ## Control messages
-`info`, `desk` (newest `rev, author` wins; flooded to all peers), `view_request {control, extend}`, `view_started {stream,w,h,control}`, `view_denied`, `view_stop`, `keyframe`, `stats`, `kvm_enter {x,y,edge}`, `kvm_leave`, `clip_text`, `file_offer/file_done/file_result/file_cancel`, `audio_request {source,on}`, `audio_state {source,on,error}`, `notice`.
+`info`, `desk` (newest `rev, author` wins; flooded to all peers), `view_request {control, extend}`, `view_started {stream,w,h,control}`, `view_denied`, `view_stop`, `keyframe`, `stats`, `kvm_enter {x,y,edge}`, `kvm_leave`, `clip_text`, `file_offer/file_done/file_result/file_cancel`, `audio_request {source,on}`, `audio_state {source,on,error}`, `display_set {mode}`, `display_state {mode, confirm_secs}`, `display_keep {keep}` (mode: `extend`, `duplicate`, `only`), `notice`.
 
 ## Discovery
 UDP 38401 broadcast JSON `{"p":"txu","v":1,"op":"announce"|"probe","id","name","kind","port"}` every 3 s; a probe makes everyone answer at once.

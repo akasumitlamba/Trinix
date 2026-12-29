@@ -42,7 +42,7 @@ public final class DeviceActivity extends Activity {
         JSONObject p = Hub.get().peer(peer);
         if (p == null) { finish(); return; }
         String sig = p.toString() + Hub.get().card(Core.id) + Hub.get().card(peer) + MicService.sendingTo(peer) + AudioOut.playing(peer, 0)
-                + Hub.get().wanted + ViewerActivity.viewing(peer) + ShareService.isViewer(peer) + ShareService.audioPeers.contains(peer) + ioOpen;
+                + Hub.get().wanted + ViewerActivity.viewing(peer) + ShareService.isViewer(peer) + ShareService.audioPeers.contains(peer) + ioOpen + Hub.get().hostDisplay.get(peer);
         if (sig.equals(lastSig)) return;
         lastSig = sig;
         col.removeAllViews();
@@ -119,8 +119,22 @@ public final class DeviceActivity extends Activity {
         col.addView(Ui.section(this, R.drawable.ic_monitor, "Let " + name + " show its screen here",
                 shownHere ? name + " is showing its screen here now. Touch works like a touchscreen." : "When " + name + " casts to this tablet, it opens full screen." + (extendable ? " " + name + " can use it as an extra display." : ""),
                 allow, null, v -> { setPerm(perms, "project", !allow); if (allow && shownHere) Hub.get().setRole(Core.id, "own", ""); lastSig = ""; }), Ui.fill(this, 12));
+        org.json.JSONArray modes = caps.optJSONArray("display_modes");
+        if (live && allow && !casting && modes != null && modes.length() > 0) {
+            String now = !shownHere ? "" : Hub.get().hostDisplay.getOrDefault(peer, "second_screen".equals(mine.optString("role")) ? "extend" : "duplicate");
+            LinearLayout pick = Ui.row(this);
+            pick.setPadding(Ui.dp(this, 24), 0, 0, 0);
+            String[][] all = {{"extend", "Extend"}, {"duplicate", "Duplicate"}, {"only", "Second screen only"}};
+            for (String[] m : all) {
+                if (!modes.toString().contains("\"" + m[0] + "\"")) continue; // that PC can't do it
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+                lp.rightMargin = Ui.dp(this, 8);
+                pick.addView(Ui.button(this, m[1], m[0].equals(now), v -> Proto.ctrl(peer, Proto.o("t", "display_set", "mode", m[0]))), lp);
+            }
+            col.addView(pick, Ui.wrap(this, 6));
+        }
         if (shownHere && !ViewerActivity.viewing(peer))
-            col.addView(Ui.button(this, R.drawable.ic_monitor, "Open its screen", false, v -> startActivity(new Intent(this, ViewerActivity.class).putExtra("peer", peer).putExtra("byRole", true))), Ui.wrap(this, 6));
+            col.addView(Ui.button(this, R.drawable.ic_monitor, "Open its screen", false, v -> startActivity(new Intent(this, ViewerActivity.class).putExtra("peer", peer).putExtra("extend", "second_screen".equals(mine.optString("role"))).putExtra("byRole", true))), Ui.wrap(this, 6));
 
         // ---- Files
         col.addView(Ui.heading(this, "Files"));

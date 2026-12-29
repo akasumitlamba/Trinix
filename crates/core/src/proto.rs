@@ -143,6 +143,18 @@ impl Edge {
     }
 }
 
+/// How a PC uses another device as its display (the Win+P choices).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayMode {
+    /// The other device is an extra monitor.
+    Extend,
+    /// The other device shows a copy of the PC's screen.
+    Duplicate,
+    /// Extend, with the PC's own screens switched off.
+    Only,
+}
+
 /// Capabilities a device advertises.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Caps {
@@ -172,6 +184,9 @@ pub struct Caps {
     /// decide extend or duplicate (Linux Wayland portals).
     #[serde(default)]
     pub virtual_display: bool,
+    /// Ways this device can show its screen on another one (empty: only a plain cast).
+    #[serde(default)]
+    pub display_modes: Vec<DisplayMode>,
 }
 
 /// Control messages (frame kind CTRL).
@@ -259,6 +274,17 @@ pub enum Ctrl {
         #[serde(default)]
         error: String,
     },
+    /// Viewer asks the PC to show its screen here in this mode.
+    DisplaySet { mode: DisplayMode },
+    /// The PC reports its mode. `confirm_secs` > 0: its own screens just went
+    /// off and come back after that time unless the viewer answers.
+    DisplayState {
+        mode: DisplayMode,
+        #[serde(default)]
+        confirm_secs: u32,
+    },
+    /// Viewer's answer to `confirm_secs`.
+    DisplayKeep { keep: bool },
     /// Free-form notice shown to the user.
     Notice { text: String },
 }
@@ -427,6 +453,13 @@ mod tests {
         assert_eq!(f.parse_ctrl(), Some(Ctrl::AudioRequest { source: AudioSource::Mic, on: true }));
         let i = Frame::input(&InputEvent::Key { c: 30, d: true });
         assert_eq!(std::str::from_utf8(&i.data).unwrap(), r#"{"e":"key","c":30,"d":true}"#);
+    }
+    #[test]
+    fn display_json_shape_matches_android() {
+        let f = Frame::ctrl(&Ctrl::DisplaySet { mode: DisplayMode::Only });
+        assert_eq!(std::str::from_utf8(&f.data).unwrap(), r#"{"t":"display_set","mode":"only"}"#);
+        let old: Caps = serde_json::from_str(r#"{"screen":true}"#).unwrap();
+        assert!(old.display_modes.is_empty(), "older devices advertise no modes");
     }
     #[test]
     fn binary_roundtrip() {

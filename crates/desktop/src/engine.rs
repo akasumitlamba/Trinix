@@ -17,11 +17,11 @@ use std::{
 use eframe::egui;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
-use txu_core::{kind, AudioSource, Card, Consent, Ctrl, Desk, Event, Frame, InputEvent, NearbyDevice, Node, PeerStatus, Role, FILE_CHUNK};
+use txu_core::{kind, AudioSource, Card, Consent, Ctrl, Desk, DisplayMode, Event, Frame, InputEvent, NearbyDevice, Node, PeerStatus, Role, FILE_CHUNK};
 
 use crate::{
     kvm::{Action, KvmSource, SourceEvent},
-    platform::{self, audio},
+    platform::{self, audio, displays},
     video,
 };
 
@@ -94,8 +94,39 @@ pub struct State {
     pub pair_result: Option<(bool, String)>,
     /// Peer currently allowed to drive this device's input.
     pub input_owner: Option<String>,
+    /// Mode of each PC whose screen is shown here, as it reported it.
+    pub host_display: HashMap<String, DisplayMode>,
+    pub display_confirm: Option<DisplayConfirm>,
     /// The keyboard/mouse capture reported the real desktop size (it then owns this device's card size).
     pub capture_bounds: bool,
+}
+
+/// "Keep this display setup?" while a PC's own screens are off.
+#[derive(Clone, Debug)]
+pub struct DisplayConfirm {
+    pub peer: String,
+    pub until: Instant,
+    /// This PC's screens are off (otherwise: the peer's, shown here).
+    pub mine: bool,
+}
+
+/// Unanswered after this long, the screens come back on.
+const CONFIRM_SECS: u32 = 20;
+
+/// "Second screen only" towards one device.
+struct Only {
+    peer: String,
+    phase: OnlyPhase,
+    /// Own screens are off while this is held; dropping it restores them.
+    off: Option<displays::ScreensOff>,
+}
+
+enum OnlyPhase {
+    /// Until the other device really receives video.
+    Waiting(Instant),
+    Applying,
+    Confirm(Instant),
+    Kept,
 }
 
 pub enum Msg {
@@ -109,6 +140,16 @@ struct HostHandle {
     keyframe: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     source: Arc<Mutex<Option<Arc<platform::ScreenSource>>>>,
+    /// Video has been sent to a viewer.
+    live: Arc<AtomicBool>,
+}
+
+impl HostHandle {
+    /// Stop quietly: viewers already moved on, so they get no "sharing stopped".
+    fn retire(self) {
+        self.viewers.lock().clear();
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 struct Incoming {
@@ -129,6 +170,8 @@ pub struct Engine {
     downloads: PathBuf,
     data_dir: PathBuf,
     inner: Mutex<Inner>,
+    /// Lock order: `only` before `inner` and `state`.
+    only: Mutex<Option<Only>>,
 }
 
 #[derive(Default)]
@@ -161,6 +204,7 @@ impl Engine {
             downloads,
             data_dir: data_dir.to_path_buf(),
             inner: Mutex::new(Inner::default()),
+            only: Mutex::new(None),
         });
         let t = tx.clone();
         std::thread::spawn(move || {
@@ -237,7 +281,11 @@ impl Engine {
     fn tick(self: &Arc<Self>) {
         let mut s = self.state.lock();
         s.toasts.retain(|t| t.1.elapsed() < Duration::from_secs(6));
+        if s.display_confirm.as_ref().is_some_and(|c| Instant::now() > c.until) {
+            s.display_confirm = None;
+        }
         drop(s);
+        self.tick_only();
         self.refresh_edges();
     }
 
@@ -388,6 +436,27 @@ impl Engine {
                     }
                 }
             }
+            Ctrl::DisplaySet { mode } => {
+                // Switching this PC's screens off is control, so it needs that permission.
+                let p = self.perms(peer);
+                if p.view == Consent::Never || (mode == DisplayMode::Only && p.control != Consent::Always) {
+                    self.node.send_ctrl(peer, &Ctrl::Notice { text: "Not allowed by this device's permissions".into() });
+                } else {
+                    self.set_display_mode(peer, mode);
+                }
+            }
+            Ctrl::DisplayState { mode, confirm_secs } => {
+                let mut s = self.state.lock();
+                s.host_display.insert(peer.to_string(), mode);
+                if confirm_secs > 0 {
+                    s.display_confirm = Some(DisplayConfirm { peer: peer.into(), until: Instant::now() + Duration::from_secs(confirm_secs.min(60) as u64), mine: false });
+                    drop(s);
+                    self.focus_window();
+                } else if s.display_confirm.as_ref().is_some_and(|c| !c.mine && c.peer == peer) {
+                    s.display_confirm = None;
+                }
+            }
+            Ctrl::DisplayKeep { keep } => self.confirm_only(peer, keep),
             Ctrl::Keyframe => self.keyframe_for(peer),
             Ctrl::Stats { .. } => {}
             Ctrl::KvmEnter { x, y, .. } => {
@@ -498,14 +567,33 @@ impl Engine {
 
     fn start_hosting(self: &Arc<Self>, peer: &str, control: bool, extend: bool) {
         let stream: u32 = rand::random();
+        if !extend {
+            // A copy of a screen that is off would be black.
+            self.end_only(peer, true);
+        }
         if extend {
             let h = self.spawn_host(stream, true);
             h.viewers.lock().insert(peer.to_string(), control);
-            if let Some(old) = self.inner.lock().extend.insert(peer.to_string(), h) {
-                old.stop.store(true, Ordering::Relaxed);
+            let mut inner = self.inner.lock();
+            if let Some(old) = inner.extend.insert(peer.to_string(), h) {
+                old.retire();
+            }
+            // Switched from Duplicate: leave the shared copy.
+            let last = inner.mirror.as_ref().is_some_and(|m| {
+                let mut v = m.viewers.lock();
+                v.remove(peer).is_some() && v.is_empty()
+            });
+            if last {
+                if let Some(m) = inner.mirror.take() {
+                    m.retire();
+                }
             }
         } else {
             let mut inner = self.inner.lock();
+            // Switched from Extend: remove the extra monitor.
+            if let Some(old) = inner.extend.remove(peer) {
+                old.retire();
+            }
             if inner.mirror.as_ref().is_none_or(|m| m.stop.load(Ordering::Relaxed)) {
                 inner.mirror = Some(self.spawn_host(stream, false));
             }
@@ -514,6 +602,7 @@ impl Engine {
             m.keyframe.store(true, Ordering::Relaxed);
         }
         self.state.lock().watchers.insert(peer.to_string(), control);
+        self.report_display(peer, 0);
         self.toast(format!("{} is {} this screen", self.name_of(peer), if extend { "extending" } else if control { "viewing and controlling" } else { "viewing" }));
     }
 
@@ -538,6 +627,9 @@ impl Engine {
         if s.input_owner.as_deref() == Some(peer) {
             s.input_owner = None;
         }
+        drop(s);
+        // The other device stopped showing this PC: never leave it without a screen.
+        self.end_only(peer, false);
     }
 
     pub fn stop_sharing_with(&self, peer: &str) {
@@ -560,8 +652,9 @@ impl Engine {
             keyframe: Arc::new(AtomicBool::new(true)),
             stop: Arc::new(AtomicBool::new(false)),
             source: Arc::new(Mutex::new(None)),
+            live: Arc::new(AtomicBool::new(false)),
         };
-        let (viewers, keyframe, stop, slot) = (h.viewers.clone(), h.keyframe.clone(), h.stop.clone(), h.source.clone());
+        let (viewers, keyframe, stop, slot, live) = (h.viewers.clone(), h.keyframe.clone(), h.stop.clone(), h.source.clone(), h.live.clone());
         let e = self.clone();
         std::thread::Builder::new()
             .name("txu-host".into())
@@ -603,7 +696,9 @@ impl Engine {
                             let pts = start.elapsed().as_micros() as u64;
                             let vf = Frame::video(stream, pts, key, &au);
                             for (p, _) in &targets {
-                                e.node.send(p, vf.clone());
+                                if e.node.send(p, vf.clone()) {
+                                    live.store(true, Ordering::Relaxed);
+                                }
                             }
                         }
                         e.desktop.touch();
@@ -612,7 +707,9 @@ impl Engine {
                 })();
                 *slot.lock() = None;
                 let peers: Vec<String> = viewers.lock().keys().cloned().collect();
-                if let Err(err) = result {
+                if stop.load(Ordering::Relaxed) && peers.is_empty() {
+                    // Retired: another mode took over.
+                } else if let Err(err) = result {
                     log::warn!("hosting: {err:#}");
                     for p in &peers {
                         e.node.send_ctrl(p, &Ctrl::ViewDenied { reason: format!("{err:#}") });
@@ -755,19 +852,175 @@ impl Engine {
         }
     }
 
-    /// Cast this device's screen onto `peer`'s screen. Where a virtual display
-    /// can be created (Linux), the cast is a new monitor: the OS display
-    /// settings then decide extend or duplicate. Otherwise the screen is mirrored.
-    pub fn cast(&self, peer: &str, on: bool) {
-        let me = self.node.id();
-        let role = if !on {
-            Role::Own
-        } else if platform::has_virtual_display() {
-            Role::SecondScreen
+    /// Cast this device's screen onto `peer`'s screen, in the mode used last.
+    pub fn cast(self: &Arc<Self>, peer: &str, on: bool) {
+        if on {
+            let saved = std::fs::read(self.data_dir.join("display-mode.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let mode = match saved {
+                Some(DisplayMode::Duplicate) => DisplayMode::Duplicate,
+                _ if platform::has_virtual_display() => DisplayMode::Extend,
+                _ => DisplayMode::Duplicate,
+            };
+            self.set_display_mode(peer, mode);
         } else {
-            Role::Mirror
+            self.end_only(peer, true);
+            self.set_role(peer, Role::Own, "");
+        }
+    }
+
+    /// Show this PC on `peer` as an extra monitor, a copy, or the only screen.
+    pub fn set_display_mode(self: &Arc<Self>, peer: &str, mode: DisplayMode) {
+        if mode != DisplayMode::Duplicate && !platform::has_virtual_display() {
+            self.toast("Extend needs the virtual display: use Install virtual display first");
+            return;
+        }
+        if mode == DisplayMode::Only {
+            if !displays::can_only_other() {
+                self.toast("Second screen only needs KDE Plasma on Linux");
+                return;
+            }
+            let current = self.only.lock().as_ref().map(|o| o.peer.clone());
+            match current {
+                Some(p) if p == peer => return,
+                Some(p) => self.end_only(&p, true),
+                None => {}
+            }
+            *self.only.lock() = Some(Only { peer: peer.into(), phase: OnlyPhase::Waiting(Instant::now()), off: None });
+        } else {
+            self.end_only(peer, true);
+            if let Ok(b) = serde_json::to_vec(&mode) {
+                let _ = std::fs::write(self.data_dir.join("display-mode.json"), b);
+            }
+        }
+        let me = self.node.id();
+        self.set_role(peer, if mode == DisplayMode::Duplicate { Role::Mirror } else { Role::SecondScreen }, &me);
+        self.report_display(peer, 0);
+        self.repaint();
+    }
+
+    /// How this PC's screen is shown on `peer` right now.
+    pub fn display_mode(&self, peer: &str) -> Option<DisplayMode> {
+        if self.only.lock().as_ref().is_some_and(|o| o.peer == peer) {
+            return Some(DisplayMode::Only);
+        }
+        let me = self.node.id();
+        self.state.lock().desk.card(peer).filter(|c| c.host == me).and_then(|c| match c.role {
+            Role::Own => None,
+            Role::SecondScreen => Some(DisplayMode::Extend),
+            Role::Mirror => Some(DisplayMode::Duplicate),
+        })
+    }
+
+    /// Ask the PC shown here to change its mode.
+    pub fn ask_display_mode(&self, host: &str, mode: DisplayMode) {
+        self.node.send_ctrl(host, &Ctrl::DisplaySet { mode });
+    }
+
+    fn report_display(&self, peer: &str, confirm_secs: u32) {
+        if let Some(mode) = self.display_mode(peer) {
+            self.node.send_ctrl(peer, &Ctrl::DisplayState { mode, confirm_secs });
+        }
+    }
+
+    /// Leave "Second screen only": this PC's screens come back on.
+    /// `even_waiting` also cancels a request that has not taken effect yet.
+    fn end_only(&self, peer: &str, even_waiting: bool) {
+        let ended = {
+            let mut only = self.only.lock();
+            match only.as_ref() {
+                Some(o) if o.peer == peer && (even_waiting || !matches!(o.phase, OnlyPhase::Waiting(_))) => only.take(),
+                _ => None,
+            }
         };
-        self.set_role(peer, role, if on { &me } else { "" });
+        let Some(ended) = ended else { return };
+        {
+            let mut s = self.state.lock();
+            if s.display_confirm.as_ref().is_some_and(|c| c.mine) {
+                s.display_confirm = None;
+            }
+        }
+        // Restoring talks to the desktop and takes a moment.
+        std::thread::spawn(move || drop(ended));
+        self.report_display(peer, 0);
+        self.repaint();
+    }
+
+    /// Answer to "Keep this display setup?" from the viewer or from this PC.
+    pub fn confirm_only(&self, peer: &str, keep: bool) {
+        if !keep {
+            return self.end_only(peer, true);
+        }
+        let mut only = self.only.lock();
+        if let Some(o) = only.as_mut().filter(|o| o.peer == peer && matches!(o.phase, OnlyPhase::Confirm(_))) {
+            o.phase = OnlyPhase::Kept;
+        } else {
+            return;
+        }
+        drop(only);
+        self.state.lock().display_confirm = None;
+        self.report_display(peer, 0);
+        self.repaint();
+    }
+
+    fn tick_only(self: &Arc<Self>) {
+        let mut only = self.only.lock();
+        let Some(o) = only.as_mut() else { return };
+        let peer = o.peer.clone();
+        match o.phase {
+            OnlyPhase::Waiting(since) => {
+                if self.inner.lock().extend.get(&peer).is_some_and(|h| h.live.load(Ordering::Relaxed)) {
+                    o.phase = OnlyPhase::Applying;
+                    drop(only);
+                    let e = self.clone();
+                    std::thread::spawn(move || e.apply_only(&peer));
+                } else if since.elapsed() > Duration::from_secs(150) {
+                    drop(only);
+                    self.end_only(&peer, true);
+                }
+            }
+            OnlyPhase::Confirm(until) if Instant::now() > until => {
+                drop(only);
+                self.end_only(&peer, true);
+                self.toast("Not confirmed, so this PC's screen is back on");
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_only(&self, peer: &str) {
+        let result = displays::screens_off();
+        let mut only = self.only.lock();
+        let current = only.as_mut().filter(|o| o.peer == peer && matches!(o.phase, OnlyPhase::Applying));
+        match (result, current) {
+            (Ok(off), Some(o)) => {
+                let until = Instant::now() + Duration::from_secs(CONFIRM_SECS as u64);
+                o.off = Some(off);
+                o.phase = OnlyPhase::Confirm(until);
+                drop(only);
+                self.state.lock().display_confirm = Some(DisplayConfirm { peer: peer.into(), until, mine: true });
+                self.report_display(peer, CONFIRM_SECS);
+                self.focus_window();
+            }
+            // Cancelled meanwhile: dropping `off` restores the screens.
+            (Ok(off), None) => {
+                drop(only);
+                drop(off);
+            }
+            (Err(err), current) => {
+                let active = current.is_some();
+                drop(only);
+                if active {
+                    self.end_only(peer, true);
+                    self.toast(format!("Second screen only: {err:#}"));
+                }
+            }
+        }
+        self.repaint();
+    }
+
+    /// The app is closing: bring this PC's screens back before it goes.
+    pub fn shutdown(&self) {
+        drop(self.only.lock().take());
     }
 
     /// Is this device currently cast onto `peer`?

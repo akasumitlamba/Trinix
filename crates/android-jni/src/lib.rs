@@ -54,6 +54,7 @@ fn android_caps() -> Caps {
         audio_play: true,
         virtual_mic: false,
         virtual_display: false,
+        display_modes: vec![],
     }
 }
 

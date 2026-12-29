@@ -39,7 +39,8 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
 
     String peer;
     boolean extend, byRole, control;
-    int vw = 1920, vh = 1080;
+    volatile int vw = 1920, vh = 1080;
+    android.app.AlertDialog confirm;
     SurfaceView surface;
     FrameLayout root;
     TextView status;
@@ -71,8 +72,10 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
     static void started(String peer, int w, int h, boolean control) {
         ViewerActivity a = current;
         if (a == null || !peer.equals(a.peer)) return;
+        // Set at once: the decoder needs the size for the keyframe that follows.
+        a.vw = Math.max(16, w); a.vh = Math.max(16, h);
         a.runOnUiThread(() -> {
-            a.vw = Math.max(16, w); a.vh = Math.max(16, h); a.control = control;
+            a.control = control;
             a.layoutSurface();
             a.setStatus(control ? "" : "View only");
         });
@@ -86,6 +89,22 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
     static void close(String peer) {
         ViewerActivity a = current;
         if (a != null && peer.equals(a.peer)) a.runOnUiThread(() -> { a.byRole = false; a.finish(); });
+    }
+
+    /** The PC's own screens just went off: keep that, or they come back by themselves. secs 0 = settled. */
+    static void confirmDisplay(String peer, int secs) {
+        ViewerActivity a = current;
+        if (a == null || !peer.equals(a.peer)) return;
+        a.runOnUiThread(() -> {
+            if (a.confirm != null) { a.confirm.dismiss(); a.confirm = null; }
+            if (secs <= 0 || a.isFinishing()) return;
+            a.confirm = new android.app.AlertDialog.Builder(a)
+                    .setTitle("Keep this display setup?")
+                    .setMessage(Hub.get().name(peer) + "'s own screen is off. It comes back on in " + secs + " seconds unless you keep this.")
+                    .setPositiveButton("Keep", (d, w) -> Proto.ctrl(peer, Proto.o("t", "display_keep", "keep", true)))
+                    .setNegativeButton("Turn it back on", (d, w) -> Proto.ctrl(peer, Proto.o("t", "display_keep", "keep", false)))
+                    .setCancelable(false).show();
+        });
     }
 
     static boolean viewing(String peer) { ViewerActivity a = current; return a != null && peer.equals(a.peer); }
@@ -174,6 +193,7 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
     @Override protected void onNewIntent(android.content.Intent i) {
         super.onNewIntent(i);
         if (!i.getStringExtra("peer").equals(peer)) { stopViewing(); open(i); }
+        else if (i.getBooleanExtra("extend", false) != extend) open(i); // same PC, other display mode: no view_stop in between
     }
 
     private void open(android.content.Intent i) {
@@ -208,6 +228,7 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
     @Override protected void onDestroy() {
         stopViewing();
         running = false;
+        if (confirm != null) confirm.dismiss();
         if (decoder != null) decoder.interrupt();
         super.onDestroy();
     }
@@ -282,6 +303,7 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             codec.configure(f, target, null, 0);
             codec.start();
+            byte[] sps = ps[0];
             runOnUiThread(() -> setStatus(control ? "" : "View only"));
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             byte[] next = au;
@@ -307,6 +329,21 @@ public final class ViewerActivity extends Activity implements SurfaceHolder.Call
                 if (next == null) {
                     byte[] b = queue.poll(15, TimeUnit.MILLISECONDS);
                     if (b != null) next = b[0] == (byte) 0xFF ? java.util.Arrays.copyOfRange(b, 1, b.length) : b;
+                    if (b != null && b[0] == (byte) 0xFF) {
+                        byte[][] n = paramSets(next);
+                        if (n[0] != null && !java.util.Arrays.equals(n[0], sps)) {
+                            // Another display mode has another resolution: set the decoder up again.
+                            sps = n[0];
+                            MediaFormat nf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, vw, vh);
+                            nf.setByteBuffer("csd-0", ByteBuffer.wrap(n[0]));
+                            if (n[1] != null) nf.setByteBuffer("csd-1", ByteBuffer.wrap(n[1]));
+                            nf.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+                            codec.stop();
+                            codec.configure(nf, target, null, 0);
+                            codec.start();
+                            runOnUiThread(() -> setStatus(control ? "" : "View only"));
+                        }
+                    }
                 }
             }
         } catch (InterruptedException ignored) {

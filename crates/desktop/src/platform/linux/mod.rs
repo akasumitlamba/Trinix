@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod displays;
 pub mod input_capture;
 pub mod pipewire;
 pub mod portal;

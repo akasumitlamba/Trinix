@@ -58,6 +58,11 @@ pub fn save_name(name: &str) {
 }
 
 fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "--display-guard") {
+        platform::displays::guard_main(&args[2..]);
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         // Elevated helper runs used by the installer and the in-app install buttons.
@@ -103,13 +108,16 @@ fn main() -> anyhow::Result<()> {
     let engine = engine::Engine::start(node, events, &dir);
     engine.run_debug_script();
     engine.prepare_permissions();
+    let closing = engine.clone();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")).ok();
     let mut viewport = eframe::egui::ViewportBuilder::default().with_title("Trinix Ultra").with_app_id("trinix-ultra").with_inner_size([1200.0, 760.0]).with_min_inner_size([820.0, 520.0]);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
-    eframe::run_native("Trinix Ultra", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine)))))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ran = eframe::run_native("Trinix Ultra", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, engine)))))
+        .map_err(|e| anyhow::anyhow!("{e}"));
+    closing.shutdown();
+    ran?;
     platform::audio::cleanup();
     std::process::exit(0);
 }

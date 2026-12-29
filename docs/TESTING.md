@@ -28,8 +28,11 @@ Hardware: Linux PC (Ubuntu 26.04, KDE Plasma 6.6 Wayland, 1920×1200 @ 115 %) + 
 | Capturing PC sound while the PC speakers are muted | ✔ |
 | Pairing dialogs with digit boxes (PC + tablet) | ✔ screenshots |
 | Windows installer + exe with embedded icon | built (not run on Windows) |
+| Display mode buttons on the PC | ✔ screenshot (two PCs' apps in a hidden KDE session) |
+| Second screen only, KDE: screens restored in place after the app dies, also when the other device is gone | ✔ hidden KDE session |
 
 ## Not yet verified
+- Switching Extend / Duplicate / Second screen only during a live cast, on real screens (Linux, Windows, tablet).
 - Teams/OBS listing "Trinix Ultra Microphone" (device creation verified; apps not tried).
 - Native multi-touch on KDE from the tablet (needs the one-time KDE remote-desktop approval).
 - Cursor-teleport fix and overlap fix with a real mouse (covered by unit tests).

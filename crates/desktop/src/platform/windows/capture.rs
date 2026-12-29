@@ -143,7 +143,17 @@ fn oi_index(name: &[u16; 32]) -> u32 {
     wide(name).trim_start_matches(r"\\.\DISPLAY").parse::<u32>().map(|n| n.saturating_sub(1)).unwrap_or(u32::MAX)
 }
 
-/// True when a virtual display driver provides an extra monitor.
+/// True when a virtual display driver is installed, even if its monitor is
+/// currently switched off or duplicated in the display settings.
+pub fn virtual_display_installed() -> bool {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    (0..64).any(|i| {
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        unsafe { EnumDisplayDevicesW(None, i, &mut dd, 0) }.as_bool() && is_virtual_name(&wide(&dd.DeviceString))
+    }) || has_virtual_display()
+}
+
+/// True when a virtual display driver provides an extra monitor that is in use.
 pub fn has_virtual_display() -> bool {
     find_output(true).is_some()
 }

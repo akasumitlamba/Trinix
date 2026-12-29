@@ -62,3 +62,12 @@ Click a device in the list on the left (PC) or tap it (tablet). The six tiles ar
 - **Mouse doesn't cross:** check Arrange screens, since the screens must touch. On KDE, allow *Input capture* when asked; Settings shows its status and has **Retry keyboard & mouse sharing**.
 - **Tablet doesn't type:** run Finish setup again (Android 10–12 needs the Trinix Ultra keyboard).
 - **No picture from the tablet:** tap **Start now** on Android's capture prompt.
+
+## Extend, Duplicate, Second screen only
+Under **Show my screen on ⟨device⟩** on the PC, or **Let ⟨PC⟩ show its screen here** on the other device, pick:
+
+- **Extend**: the other device is an extra monitor. On Windows this needs the virtual display (one-click install in the app).
+- **Duplicate**: the same picture on both screens.
+- **Second screen only**: the PC's own screen turns off. Both devices ask whether to keep this; without an answer in 20 seconds the PC's screen comes back on. It also comes back when you stop, disconnect or close the app. On Linux this needs KDE Plasma.
+
+**Display settings** opens your system's own page for resolution, position and scale.

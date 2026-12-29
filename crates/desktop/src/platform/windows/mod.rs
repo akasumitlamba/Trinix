@@ -3,6 +3,7 @@
 //! Mirrors the API of the Linux module.
 
 pub mod audio;
+pub mod displays;
 pub mod drivers;
 mod capture;
 mod hooks;
@@ -59,6 +60,7 @@ impl ScreenSource {
     /// The virtual monitor from a virtual display driver: Windows lists it in
     /// Settings > Display like a real monitor (extend, duplicate, resolution).
     pub fn extend() -> Result<Self> {
+        displays::ensure_extended()?;
         if !capture::has_virtual_display() {
             return Err(anyhow!("No virtual display on this PC. Install the free Virtual Display Driver to use the other device as a real extra monitor."));
         }
@@ -74,7 +76,7 @@ impl ScreenSource {
 }
 
 pub fn has_virtual_display() -> bool {
-    capture::has_virtual_display()
+    capture::virtual_display_installed()
 }
 
 /// One click: install the bundled, pinned virtual display driver (one admin prompt).

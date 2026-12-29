@@ -40,6 +40,9 @@ public final class Hub {
     final Set<String> wanted = new CopyOnWriteArraySet<>();
     /** Viewer opened because of the desk role. */
     volatile String roleViewer;
+    private volatile boolean roleExtend;
+    /** How each PC shows its screen here, as it reported it: extend, duplicate or only. */
+    final java.util.Map<String, String> hostDisplay = new java.util.concurrent.ConcurrentHashMap<>();
 
     void attach(Context c) {
         if (app != null) return;
@@ -195,6 +198,11 @@ public final class Hub {
                     changed();
                 }
                 break;
+            case "display_state":
+                hostDisplay.put(peer, m.optString("mode"));
+                ViewerActivity.confirmDisplay(peer, m.optInt("confirm_secs"));
+                changed();
+                break;
             case "notice": toast(name(peer) + ": " + m.optString("text")); break;
             default: break;
         }
@@ -223,9 +231,11 @@ public final class Hub {
             roleViewer = null;
             ViewerActivity.close(current);
         }
-        if (wantView && !host.equals(roleViewer)) {
+        boolean extend = "second_screen".equals(role);
+        // The same PC may also switch between Extend and Duplicate.
+        if (wantView && (!host.equals(roleViewer) || extend != roleExtend)) {
             roleViewer = host;
-            boolean extend = "second_screen".equals(role);
+            roleExtend = extend;
             main.post(() -> {
                 Intent i = new Intent(app, ViewerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         .putExtra("peer", host).putExtra("extend", extend).putExtra("byRole", true);
